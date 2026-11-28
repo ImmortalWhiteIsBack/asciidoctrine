@@ -1,6 +1,11 @@
 = Changelog
 :toc:
 
+== link:https://pypi.org/project/asciidoctrine/0.2.0a10/[0.2.0a10] - 2026-11-28
+
+=== Fixed
+* **CI Test Suite Crash from Pytest 9.2 FixtureManager Rename**: Pinned the `test` extra to `pytest>=9.1,<9.2` after fresh CI dependency resolution installed `pytest` 9.2.0, which renamed the internal `FixtureManager._arg2fixturedefs` attribute (to `_arg2node2fixturedefs`). The `pytest-pyodide` browser-runtime plugin still referenced the old attribute, causing a pytest internal error during collection (exit code 3) on the Python 3.10 core-test matrix leg.
+
 == link:https://pypi.org/project/asciidoctrine/0.2.0a9/[0.2.0a9] - 2026-11-27
 
 === Fixed
