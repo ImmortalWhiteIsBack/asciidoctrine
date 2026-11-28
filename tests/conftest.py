@@ -2,6 +2,35 @@ import glob
 import os
 import re
 
+try:
+    from pytest_pyodide.runner import _BrowserBaseRunner
+
+    _ORIGINAL_LOAD_PACKAGE = _BrowserBaseRunner.load_package
+
+    # Browser-runtime package loading retries: transient ``Failed to fetch``
+    # network errors have been observed when Pyodide's package loader resolves
+    # packages through its CDN inside the browser runtime. Retry a bounded
+    # number of times with a short backoff before surfacing the failure.
+    _PACKAGE_LOAD_ATTEMPTS = 3
+    _PACKAGE_LOAD_RETRY_DELAY_MS = 3000
+
+    def _retry_load_package(self, packages):
+        last_error = None
+        for attempt in range(1, _PACKAGE_LOAD_ATTEMPTS + 1):
+            try:
+                return _ORIGINAL_LOAD_PACKAGE(self, packages)
+            except Exception as error:
+                last_error = error
+                if attempt < _PACKAGE_LOAD_ATTEMPTS:
+                    self.run_js(
+                        f"await new Promise((resolve) => setTimeout(resolve, {_PACKAGE_LOAD_RETRY_DELAY_MS}));"
+                    )
+        raise last_error
+
+    _BrowserBaseRunner.load_package = _retry_load_package
+except Exception:
+    pass
+
 
 def get_all_doctest_examples() -> list[tuple[str, str]]:
     """
