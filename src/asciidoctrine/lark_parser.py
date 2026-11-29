@@ -7,6 +7,9 @@ import warnings
 from pathlib import Path
 from typing import Any, cast
 
+from collections import defaultdict, deque
+from lark.parsers.earley_common import Item
+
 import platformdirs
 from lark import Discard, Lark, Token, Transformer, v_args
 from lark.exceptions import UnexpectedInput, VisitError
@@ -55,6 +58,137 @@ from .transformers.base_transformer import LocationDict
 from .transformers.block_transformer import BlockTransformer
 from .transformers.inline_transformer import InlineTransformer
 
+_INLINE_FAST_PATH_STOP_CHARS = frozenset("*_`#[]{}<>:+~^\\\"'()@\n\r")
+_INLINE_TRIGGER_RE = re.compile(
+    r'[*_`#\[\]{}<>~^\\\n\r]'
+    r'|"`|`"' + r"|\'`|`\'"
+    r'|\(\(|\)\)| \+$|\+\+\+'
+    r'|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,5}'
+    r'|(?:footnote|footnoteref|indexterm|image|icon|link|anchor|xref|menu|kbd|btn|stem|asciimath|latexmath|pass|mailto|data|tel|sms):'
+    r'|(?:https?|ftps?|file|ircs?|wss?|git|ssh)://'
+)
+
+_BLOCK_DROP_INLINE_TERMINALS = frozenset({
+    "WORD_WITH_UNDERSCORE", "OPEN_UNDERSCORE", "CLOSE_UNDERSCORE",
+    "OPEN_BACKTICK", "CLOSE_BACKTICK", "LBRACE", "RBRACE", "EQUALS",
+    "BACKTICK", "ASTERISK", "UNDERSCORE", "CIRCUMFLEX", "TILDE", "HASH",
+    "LT", "GT", "PLUS", "INLINE_BREAK", "LPAR", "RPAR",
+    "PASS_MACRO_CONTENT", "PASS_TRIPLE_CONTENT", "FN_ID",
+})
+
+
+def _build_block_grammar(full_grammar: str) -> str:
+    """Derives the Pass-1 block-only Earley grammar from grammar.lark."""
+    block_part, rest = full_grammar.split("// --- Inline Elements ---", 1)
+    _, terminals_part = rest.split("// --- Terminals ---", 1)
+    kept_term_lines = [
+        line for line in terminals_part.splitlines()
+        if not (
+            (m := re.match(r"^([A-Z_][A-Z0-9_]*)(?:\.-?\d+)?:", line))
+            and m.group(1) in _BLOCK_DROP_INLINE_TERMINALS
+        )
+    ]
+    block_part = re.sub(
+        r"(dlist_term_(\d+)\.12:\s+)text_content(\s+DLIST_MARKER_\2)",
+        r"\1dlist_text_\2\3",
+        block_part,
+    )
+    return (
+        block_part
+        + r"""
+block_macro.50: WORD "::" MACRO_TARGET [LSQB] [ATTR_LIST_CONTENT] [RSQB] _NEWLINE
+              | WORD "::" LSQB [ATTR_LIST_CONTENT] RSQB _NEWLINE
+MACRO_TARGET: /[^:\[\n ][^\[\n ]*/
+text_content: RAW_LINE
+dlist_text_2: DLIST_TERM_TEXT_2 -> text_content
+dlist_text_3: DLIST_TERM_TEXT_3 -> text_content
+dlist_text_4: DLIST_TERM_TEXT_4 -> text_content
+dlist_text_5: DLIST_TERM_TEXT_5 -> text_content
+RAW_LINE.-10: /[^\n]+/
+DLIST_TERM_TEXT_2.-5: /[^\n]+?(?=[ \t]*::(?!:)(?:[ \t\n]|$))/
+DLIST_TERM_TEXT_3.-5: /[^\n]+?(?=[ \t]*:::(?!:)(?:[ \t\n]|$))/
+DLIST_TERM_TEXT_4.-5: /[^\n]+?(?=[ \t]*::::(?!:)(?:[ \t\n]|$))/
+DLIST_TERM_TEXT_5.-5: /[^\n]+?(?=[ \t]*:::::(?!:)(?:[ \t\n]|$))/
+"""
+        + "\n".join(kept_term_lines)
+    )
+
+
+def _build_inline_grammar(full_grammar: str) -> str:
+    """Derives the Pass-2 inline-only Earley grammar from grammar.lark."""
+    block_part, rest = full_grammar.split("// --- Inline Elements ---", 1)
+    inline_part, terminals_part = rest.split("// --- Terminals ---", 1)
+    extra_block = [
+        line
+        for line in block_part.splitlines()
+        if re.match(r"^(?:inline_attribute_list|ATTR_LIST_CONTENT)\b", line)
+    ]
+    inline_clean = "\n".join(
+        line
+        for line in inline_part.splitlines()
+        if not line.startswith("block_macro")
+        and not line.lstrip().startswith('| WORD "::"')
+    )
+    return (
+        "\n".join(extra_block)
+        + "\n"
+        + inline_clean
+        + "\n// --- Terminals ---\n"
+        + terminals_part
+    )
+
+
+def _shift_node_locations(node: Node, line_off: int, col_off: int) -> None:
+    """Shifts inline AST node locations from 1-based line-local coords to document coords."""
+    loc = getattr(node, "location", None)
+    if loc and len(loc) == 2:
+        if "line" in loc[0]:
+            loc[0]["line"] += line_off
+            if loc[0]["line"] == line_off + 1 and "col" in loc[0]:
+                loc[0]["col"] += col_off
+        if "line" in loc[1]:
+            loc[1]["line"] += line_off
+            if loc[1]["line"] == line_off + 1 and "col" in loc[1]:
+                loc[1]["col"] += col_off
+    for attr in ("inlines", "blocks", "items", "terms", "principal"):
+        val = getattr(node, attr, None)
+        if isinstance(val, list):
+            for child in val:
+                if isinstance(child, Node):
+                    _shift_node_locations(child, line_off, col_off)
+
+
+def _check_unclosed_inline_footnote(
+    processed_source: str,
+    line_map: dict[int, tuple[str, int]],
+    orig_exc: Exception,
+) -> None:
+    """Raises a descriptive AsciiDocSyntaxError if an unclosed inline footnote exists."""
+    for raw_ln_idx, raw_line in enumerate(processed_source.splitlines(), start=1):
+        line_strip = raw_line.strip()
+        for fn_type in ("footnote:[", "footnoteref:["):
+            if fn_type in line_strip:
+                start_i = line_strip.find(fn_type)
+                sub = line_strip[start_i:]
+                open_cnt, closed = 0, False
+                for ch in sub:
+                    if ch == "[":
+                        open_cnt += 1
+                    elif ch == "]":
+                        open_cnt -= 1
+                        if open_cnt == 0:
+                            closed = True
+                            break
+                if not closed:
+                    fn_origin_file, fn_origin_line = line_map.get(
+                        raw_ln_idx, (None, raw_ln_idx)
+                    )
+                    raise AsciiDocSyntaxError(
+                        f"Syntax error: Unclosed inline footnote at line {fn_origin_line}.",
+                        line=fn_origin_line,
+                        column=raw_line.find(fn_type) + 1,
+                        filepath=fn_origin_file,
+                    ) from orig_exc
 
 class AsciiDocSyntaxError(ValueError):
     """Raised when AsciiDoc source parsing encounters a syntax error."""
@@ -238,10 +372,74 @@ class AsciiDocTransformer(
     # Regex to match revision lines (e.g., "v1.0, 2023-01-01")
     REVISION_REGEX = re.compile(r"(v\d+\.\d+.*)|(\d{4}-\d{2}-\d{2})")
 
-    def __init__(self, strict: bool = True, *args: Any, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        strict: bool = True,
+        grammar_file: str | None = None,
+        extra_authority_schemes: tuple[str, ...] = (),
+        extra_opaque_schemes: tuple[str, ...] = (),
+        *args: Any,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self.strict = strict
+        self._grammar_file = grammar_file or DEFAULT_GRAMMAR
+        self._extra_authority_schemes = extra_authority_schemes
+        self._extra_opaque_schemes = extra_opaque_schemes
         self.attributes: dict[str, list[Node]] = {}
+
+    def _parse_raw_inline_token(self, tok: Token) -> list[Node]:
+        raw = str(tok.value)
+        if not raw:
+            return []
+        has_custom = bool(self._extra_authority_schemes or self._extra_opaque_schemes)
+        if not _INLINE_TRIGGER_RE.search(raw) and not (has_custom and ":" in raw):
+            node = Text(raw)
+            if (
+                tok.line is not None
+                and tok.column is not None
+                and tok.end_line is not None
+                and tok.end_column is not None
+            ):
+                node.location = [
+                    {"line": tok.line, "col": tok.column},
+                    {"line": tok.end_line, "col": tok.end_column - 1},
+                ]
+            return [node]
+
+        parser = get_inline_parser(
+            grammar_file=self._grammar_file,
+            extra_authority_schemes=self._extra_authority_schemes,
+            extra_opaque_schemes=self._extra_opaque_schemes,
+        )
+        try:
+            inline_tree = parser.parse(raw)
+        except UnexpectedInput as e:
+            context = e.get_context(raw)
+            expected_str = _format_expected_terminals(e)
+            context_display = f"{context}\n{expected_str}" if expected_str else context
+            err_line = (tok.line or 1) + (e.line - 1 if e.line and e.line > 0 else 0)
+            err_col = (tok.column or 1) + (e.column - 1 if e.column and e.column > 0 else 0)
+            message = f"Syntax error at line {err_line}, column {err_col}.\n{context_display}"
+            raise AsciiDocSyntaxError(
+                message, line=err_line, column=err_col, context=context_display
+            ) from e
+
+        result = self.transform(inline_tree)
+        if isinstance(result, list):
+            nodes = result
+        elif isinstance(result, Node):
+            nodes = [result]
+        else:
+            nodes = []
+
+        if tok.line is not None and tok.column is not None:
+            line_off = tok.line - 1
+            col_off = tok.column - 1
+            if line_off or col_off:
+                for n in nodes:
+                    _shift_node_locations(n, line_off, col_off)
+        return nodes
 
     def _set_location_from_meta(self, node: Node, meta: Any) -> Node:
         """Sets the location of a node from Lark meta."""
@@ -1586,32 +1784,7 @@ def _parse_to_ast_impl(
         # Unclosed inline footnote: now that `footnote:` is properly tokenised
         # as a literal, an unclosed `footnote:[...` raises UnexpectedInput at
         # the grammar level rather than producing a Paragraph node.
-        raw_lines = processed_source.splitlines()
-        for raw_ln_idx, raw_line in enumerate(raw_lines, start=1):
-            line_strip = raw_line.strip()
-            for fn_type in ("footnote:[", "footnoteref:["):
-                if fn_type in line_strip:
-                    start_i = line_strip.find(fn_type)
-                    sub = line_strip[start_i:]
-                    open_cnt, closed = 0, False
-                    for ch in sub:
-                        if ch == "[":
-                            open_cnt += 1
-                        elif ch == "]":
-                            open_cnt -= 1
-                            if open_cnt == 0:
-                                closed = True
-                                break
-                    if not closed:
-                        fn_origin_file, fn_origin_line = preprocessor.line_map.get(
-                            raw_ln_idx, (None, raw_ln_idx)
-                        )
-                        raise AsciiDocSyntaxError(
-                            f"Syntax error: Unclosed inline footnote at line {fn_origin_line}.",
-                            line=fn_origin_line,
-                            column=raw_line.find(fn_type) + 1,
-                            filepath=fn_origin_file,
-                        ) from e
+        _check_unclosed_inline_footnote(processed_source, preprocessor.line_map, e)
         raise AsciiDocSyntaxError(
             message,
             line=origin_line,
@@ -1620,9 +1793,17 @@ def _parse_to_ast_impl(
             filepath=origin_file,
         ) from e
     try:
-        ast_root = AsciiDocTransformer(strict=strict).transform(tree)
+        ast_root = AsciiDocTransformer(
+            strict=strict,
+            grammar_file=grammar_file,
+            extra_authority_schemes=tuple(extra_authority_schemes or ()),
+            extra_opaque_schemes=tuple(extra_opaque_schemes or ()),
+        ).transform(tree)
     except VisitError as e:
         if isinstance(e.orig_exc, AsciiDocSyntaxError):
+            _check_unclosed_inline_footnote(
+                processed_source, preprocessor.line_map, e.orig_exc
+            )
             raise e.orig_exc from e
         raise
     if not isinstance(ast_root, Document):
@@ -1790,7 +1971,7 @@ def _get_cache_dir() -> Path:
 
 
 _DOCUMENT_PARSERS: dict[tuple[str, float, tuple[str, ...], tuple[str, ...]], Lark] = {}
-_INLINE_PARSERS: dict[tuple[str, float], Lark] = {}
+_INLINE_PARSERS: dict[tuple[str, float, tuple[str, ...], tuple[str, ...]], Lark] = {}
 
 
 def clear_parser_cache() -> None:
@@ -1798,7 +1979,695 @@ def clear_parser_cache() -> None:
     _DOCUMENT_PARSERS.clear()
     _INLINE_PARSERS.clear()
 
+class _EarleyState:
+    """Precomputed static metadata for an Earley (rule, ptr) state."""
 
+    __slots__ = (
+        "sid_shifted",
+        "rule",
+        "ptr",
+        "is_complete",
+        "s",
+        "s_sid",
+        "expect",
+        "expect_sid",
+        "origin",
+        "origin_sid",
+        "previous",
+        "is_term",
+        "is_nonterm",
+        "is_nt",
+        "next_state",
+    )
+
+    def __init__(
+        self,
+        sid: int,
+        rule: Any,
+        ptr: int,
+        terminals: Any,
+        non_terminals: Any,
+        sym_to_id: dict[Any, int],
+        next_sym_id: list[int],
+    ) -> None:
+        exp_len = len(rule.expansion)
+        self.sid_shifted = sid << 30
+        self.rule = rule
+        self.ptr = ptr
+        self.is_complete = exp_len == ptr
+        if self.is_complete:
+            self.s = rule.origin
+            self.expect = None
+            self.expect_sid = -1
+        else:
+            self.s = (rule, ptr)
+            exp = rule.expansion[ptr]
+            self.expect = exp
+            exp_id = sym_to_id.get(exp)
+            if exp_id is None:
+                exp_id = next_sym_id[0]
+                next_sym_id[0] += 1
+                sym_to_id[exp] = exp_id
+            self.expect_sid = exp_id
+
+        s_id = sym_to_id.get(self.s)
+        if s_id is None:
+            s_id = next_sym_id[0]
+            next_sym_id[0] += 1
+            sym_to_id[self.s] = s_id
+        self.s_sid = s_id
+
+        orig = rule.origin
+        self.origin = orig
+        orig_id = sym_to_id.get(orig)
+        if orig_id is None:
+            orig_id = next_sym_id[0]
+            next_sym_id[0] += 1
+            sym_to_id[orig] = orig_id
+        self.origin_sid = orig_id
+
+        self.previous = rule.expansion[ptr - 1] if ptr > 0 and exp_len else None
+        self.is_term = self.expect in terminals
+        is_nt = self.expect in non_terminals
+        self.is_nonterm = is_nt
+        self.is_nt = is_nt
+        self.next_state: _EarleyState | None = None
+
+
+class _FastItem(Item):
+    """Lightweight Earley Item using precomputed state and an integer identity key."""
+
+    __slots__ = ("_state", "_key")
+
+    def advance(self) -> "_FastItem":
+        ns = self._state.next_state
+        start = self.start
+        it = object.__new__(_FastItem)
+        it._state = ns
+        it.rule = ns.rule
+        it.ptr = ns.ptr
+        it.start = start
+        it.is_complete = ns.is_complete
+        it.s = ns.s
+        it.expect = ns.expect
+        it.previous = ns.previous
+        it.node = None
+        k = ns.sid_shifted | start
+        it._key = k
+        it._hash = k
+        return it
+
+    def __eq__(self, other: object) -> bool:
+        if self is other:
+            return True
+        if type(other) is _FastItem:
+            return self._key == other._key
+        return Item.__eq__(self, other)
+
+    def __hash__(self) -> int:
+        return self._hash
+
+
+
+def _regex_first_chars(pattern: str, flags: int = 0) -> frozenset[str] | None:
+    """Conservative FIRST1 character set for a regex. None means any/unknown."""
+    import re._parser as sre_parse
+
+    try:
+        parsed = sre_parse.parse(pattern, flags)
+    except Exception:
+        return None
+
+    ignorecase = bool(flags & re.IGNORECASE)
+
+    def _expand_char(code: int) -> set[str]:
+        ch = chr(code)
+        if ignorecase:
+            return {ch.lower(), ch.upper()}
+        return {ch}
+
+    def _from_seq(seq: Any) -> tuple[set[str] | None, bool]:
+        acc: set[str] | None = set()
+        for op, av in seq:
+            if op is sre_parse.LITERAL:
+                if acc is not None:
+                    acc.update(_expand_char(av))
+                return acc, False
+            elif op is sre_parse.IN:
+                if av and av[0][0] is sre_parse.NEGATE:
+                    return None, False
+                chars: set[str] = set()
+                for sub_op, sub_av in av:
+                    if sub_op is sre_parse.LITERAL:
+                        chars.update(_expand_char(sub_av))
+                    elif sub_op is sre_parse.RANGE:
+                        lo, hi = sub_av
+                        if hi - lo > 128:
+                            return None, False
+                        for c in range(lo, hi + 1):
+                            chars.update(_expand_char(c))
+                    elif sub_op is sre_parse.CATEGORY:
+                        if sub_av is sre_parse.CATEGORY_DIGIT:
+                            chars.update("0123456789")
+                        elif sub_av is sre_parse.CATEGORY_SPACE:
+                            chars.update(" \t\n\r\f\v")
+                        else:
+                            return None, False
+                    else:
+                        return None, False
+                if acc is not None:
+                    acc.update(chars)
+                return acc, False
+            elif op is sre_parse.BRANCH:
+                branch_chars: set[str] | None = set()
+                any_empty = False
+                for branch in av[1]:
+                    b_chars, b_empty = _from_seq(branch)
+                    if b_chars is None:
+                        branch_chars = None
+                    elif branch_chars is not None:
+                        branch_chars.update(b_chars)
+                    if b_empty:
+                        any_empty = True
+                if branch_chars is None:
+                    acc = None
+                elif acc is not None:
+                    acc.update(branch_chars)
+                if not any_empty:
+                    return acc, False
+            elif op is sre_parse.SUBPATTERN:
+                sub_chars, sub_empty = _from_seq(av[3])
+                if sub_chars is None:
+                    acc = None
+                elif acc is not None:
+                    acc.update(sub_chars)
+                if not sub_empty:
+                    return acc, False
+            elif op in (sre_parse.MAX_REPEAT, sre_parse.MIN_REPEAT):
+                min_r, _max_r, sub = av
+                sub_chars, sub_empty = _from_seq(sub)
+                if sub_chars is None:
+                    acc = None
+                elif acc is not None:
+                    acc.update(sub_chars)
+                if min_r > 0 and not sub_empty:
+                    return acc, False
+            elif op in (sre_parse.AT, sre_parse.ASSERT, sre_parse.ASSERT_NOT):
+                continue
+            else:
+                return None, False
+        return acc, True
+
+    chars, can_empty = _from_seq(parsed)
+    if can_empty or chars is None:
+        return None
+    return frozenset(chars)
+
+
+def _optimize_earley_parser(lark_parser: Lark) -> None:
+    """Apply lossless prediction memoization, originator indexing, and precomputed states."""
+    parser_impl = getattr(getattr(lark_parser, "parser", None), "parser", None)
+    if parser_impl is None or not hasattr(parser_impl, "predict_and_complete"):
+        return
+    if getattr(parser_impl, "_asciidoctrine_optimized", False):
+        return
+
+    terminals = parser_impl.TERMINALS
+    non_terminals = parser_impl.NON_TERMINALS
+    predictions = parser_impl.predictions
+    symbol_node = parser_impl.SymbolNode
+
+    state_map: dict[tuple[int, int], _EarleyState] = {}
+    sym_to_id: dict[Any, int] = {}
+    next_sid = [1]
+    next_sym_id = [0]
+
+    def get_sym_id(sym: Any) -> int:
+        sid_val = sym_to_id.get(sym)
+        if sid_val is None:
+            sid_val = next_sym_id[0]
+            next_sym_id[0] += 1
+            sym_to_id[sym] = sid_val
+        return sid_val
+
+    def get_state(rule: Any, ptr: int) -> _EarleyState:
+        k = (id(rule), ptr)
+        st = state_map.get(k)
+        if st is not None:
+            return st
+        exp_len = len(rule.expansion)
+        prev_st: _EarleyState | None = None
+        for p_idx in range(exp_len, -1, -1):
+            pk = (id(rule), p_idx)
+            cur = state_map.get(pk)
+            if cur is None:
+                cur = _EarleyState(
+                    next_sid[0],
+                    rule,
+                    p_idx,
+                    terminals,
+                    non_terminals,
+                    sym_to_id,
+                    next_sym_id,
+                )
+                next_sid[0] += 1
+                cur.next_state = prev_st
+                state_map[pk] = cur
+            prev_st = cur
+        return state_map[k]
+
+    # Precompute conservative static FIRST1 sets for terminals and non-terminals
+    term_first: dict[str, frozenset[str] | None] = {}
+    for tdef in getattr(lark_parser, "terminals", ()):
+        pat = tdef.pattern.to_regexp()
+        fl = 0
+        for f in tdef.pattern.flags:
+            fl |= getattr(re, f.upper(), 0)
+        term_first[tdef.name] = _regex_first_chars(pat, fl)
+
+    nullable: dict[Any, bool] = {nt: False for nt in predictions}
+    changed = True
+    while changed:
+        changed = False
+        for nt, rules in predictions.items():
+            if nullable[nt]:
+                continue
+            for r in rules:
+                if all((s in nullable and nullable[s]) for s in r.expansion):
+                    nullable[nt] = True
+                    changed = True
+                    break
+
+    nt_first: dict[Any, frozenset[str] | None] = {nt: frozenset() for nt in predictions}
+    changed = True
+    while changed:
+        changed = False
+        for nt, rules in predictions.items():
+            if nt_first[nt] is None:
+                continue
+            cur = set(nt_first[nt])  # type: ignore[arg-type]
+            became_any = False
+            for r in rules:
+                if not r.expansion:
+                    became_any = True
+                    break
+                all_null = True
+                for s in r.expansion:
+                    if s in predictions:
+                        sf = nt_first[s]
+                        if sf is None:
+                            became_any = True
+                            break
+                        cur.update(sf)
+                        if not nullable[s]:
+                            all_null = False
+                            break
+                    else:
+                        tf = term_first.get(s.name, None)
+                        if tf is None:
+                            became_any = True
+                            break
+                        cur.update(tf)
+                        all_null = False
+                        break
+                if became_any or all_null:
+                    became_any = True
+                    break
+            if became_any:
+                nt_first[nt] = None
+                changed = True
+            else:
+                new_fs = frozenset(cur)
+                if new_fs != nt_first[nt]:
+                    nt_first[nt] = new_fs
+                    changed = True
+
+    def _rule_first(rule: Any) -> frozenset[str] | None:
+        if not rule.expansion:
+            return None
+        acc: set[str] = set()
+        for s in rule.expansion:
+            if s in predictions:
+                sf = nt_first[s]
+                if sf is None:
+                    return None
+                acc.update(sf)
+                if not nullable[s]:
+                    return frozenset(acc)
+            else:
+                tf = term_first.get(s.name, None)
+                if tf is None:
+                    return None
+                acc.update(tf)
+                return frozenset(acc)
+        return None
+
+    # pred_cache[sid] = (t_all, nt_all, e_states, t_always, t_by_char, nt_always, nt_by_char)
+    pred_cache: dict[
+        int,
+        tuple[
+            tuple[_EarleyState, ...],
+            tuple[_EarleyState, ...],
+            tuple[_EarleyState, ...],
+            tuple[_EarleyState, ...],
+            dict[str, tuple[_EarleyState, ...]],
+            tuple[_EarleyState, ...],
+            dict[str, tuple[_EarleyState, ...]],
+        ],
+    ] = {}
+    for nt, rules in predictions.items():
+        t_list: list[_EarleyState] = []
+        nt_list: list[_EarleyState] = []
+        e_list: list[_EarleyState] = []
+        t_always_list: list[_EarleyState] = []
+        t_char_map: dict[str, list[_EarleyState]] = defaultdict(list)
+        nt_always_list: list[_EarleyState] = []
+        nt_char_map: dict[str, list[_EarleyState]] = defaultdict(list)
+        for r in rules:
+            st = get_state(r, 0)
+            rf = _rule_first(r)
+            if st.is_term:
+                t_list.append(st)
+                if rf is None:
+                    t_always_list.append(st)
+                else:
+                    for ch in rf:
+                        t_char_map[ch].append(st)
+            elif st.is_complete:
+                e_list.append(st)
+            else:
+                nt_list.append(st)
+                if rf is None:
+                    nt_always_list.append(st)
+                else:
+                    for ch in rf:
+                        nt_char_map[ch].append(st)
+        pred_cache[get_sym_id(nt)] = (
+            tuple(t_list),
+            tuple(nt_list),
+            tuple(e_list),
+            tuple(t_always_list),
+            {ch: tuple(sts) for ch, sts in t_char_map.items()},
+            tuple(nt_always_list),
+            {ch: tuple(sts) for ch, sts in nt_char_map.items()},
+        )
+
+    new_fast_item = object.__new__
+
+    def make_item(
+        st: _EarleyState, start: int, key: int, node: Any = None
+    ) -> _FastItem:
+        it = new_fast_item(_FastItem)
+        it._state = st
+        it.rule = st.rule
+        it.ptr = st.ptr
+        it.start = start
+        it.is_complete = st.is_complete
+        it.s = st.s
+        it.expect = st.expect
+        it.previous = st.previous
+        it.node = node
+        it._key = key
+        it._hash = key
+        return it
+
+    waiting_cache: dict[int, dict[int, list[Any]]] = {}
+    last_columns_id: list[int] = [0]
+    current_text: list[str | None] = [None]
+
+    def fast_predict_and_complete(
+        i: int,
+        to_scan: Any,
+        columns: list[Any],
+        transitives: list[Any],
+        node_cache: dict[Any, Any],
+    ) -> None:
+        cols_id = id(columns)
+        if i == 0 or cols_id != last_columns_id[0]:
+            waiting_cache.clear()
+            last_columns_id[0] = cols_id
+
+        column = columns[i]
+        if not column:
+            return
+
+        txt = current_text[0]
+        if txt is not None:
+            lookahead: str | None = txt[i] if i < len(txt) else ""
+        else:
+            lookahead = None
+
+        held_completions: dict[int, Any] = {}
+        predicted: set[int] = set()
+        col_waiting: dict[int, list[Any]] = defaultdict(list)
+        col_seen: set[int] = set()
+        scan_seen: set[int] = set()
+
+        for it in to_scan:
+            if type(it) is _FastItem:
+                scan_seen.add(it._key)
+            else:
+                scan_seen.add(get_state(it.rule, it.ptr).sid_shifted | it.start)
+
+        for it in column:
+            if type(it) is _FastItem:
+                st = it._state
+                col_seen.add(it._key)
+            else:
+                st = get_state(it.rule, it.ptr)
+                col_seen.add(st.sid_shifted | it.start)
+            if st.expect_sid >= 0:
+                col_waiting[st.expect_sid].append(it)
+        waiting_cache[i] = col_waiting
+
+        col_add = column.add
+        scan_add = to_scan.add
+        items = deque(column)
+        items_pop = items.pop
+        items_append = items.append
+
+        while items:
+            item = items_pop()
+
+            if item.is_complete:
+                item_node = item.node
+                if item_node is None:
+                    label = (item.s, item.start, i)
+                    item_node = node_cache.get(label)
+                    if item_node is None:
+                        item_node = symbol_node(*label)
+                        node_cache[label] = item_node
+                    item.node = item_node
+                    item_node.add_family(item.s, item.rule, item.start, None, None)
+
+                start_tr = transitives[item.start]
+                if item.rule.origin in start_tr:
+                    transitive = start_tr[item.s]
+                    tr_col = transitives[transitive.column]
+                    root_transitive = (
+                        tr_col[transitive.previous]
+                        if transitive.previous in tr_col
+                        else transitive
+                    )
+
+                    st = get_state(transitive.rule, transitive.ptr)
+                    tr_start = transitive.start
+                    label = (root_transitive.s, root_transitive.start, i)
+                    node = node_cache.get(label)
+                    if node is None:
+                        node = symbol_node(*label)
+                        node_cache[label] = node
+                    node.add_path(root_transitive, item_node)
+                    key = st.sid_shifted | tr_start
+                    if st.is_term:
+                        if key not in scan_seen:
+                            scan_seen.add(key)
+                            scan_add(make_item(st, tr_start, key, node))
+                    elif key not in col_seen:
+                        col_seen.add(key)
+                        ni = make_item(st, tr_start, key, node)
+                        col_add(ni)
+                        if st.expect_sid >= 0:
+                            col_waiting[st.expect_sid].append(ni)
+                        items_append(ni)
+                else:
+                    is_empty_item = item.start == i
+                    if is_empty_item:
+                        orig_sid = (
+                            item._state.origin_sid
+                            if type(item) is _FastItem
+                            else get_sym_id(item.rule.origin)
+                        )
+                        held_completions[orig_sid] = item_node
+
+                    start_waiting = waiting_cache.get(item.start)
+                    if start_waiting is not None:
+                        s_sid = (
+                            item._state.s_sid
+                            if type(item) is _FastItem
+                            else get_sym_id(item.s)
+                        )
+                        originators = start_waiting.get(s_sid)
+                        if originators:
+                            if is_empty_item:
+                                originators = tuple(originators)
+                            for originator in originators:
+                                if type(originator) is _FastItem:
+                                    st = originator._state.next_state
+                                else:
+                                    st = get_state(
+                                        originator.rule, originator.ptr + 1
+                                    )
+                                orig_start = originator.start
+                                label = (st.s, orig_start, i)
+                                node = node_cache.get(label)
+                                if node is None:
+                                    node = symbol_node(*label)
+                                    node_cache[label] = node
+                                node.add_family(
+                                    st.s, st.rule, i, originator.node, item_node
+                                )
+                                key = st.sid_shifted | orig_start
+                                if st.is_term:
+                                    if key not in scan_seen:
+                                        scan_seen.add(key)
+                                        scan_add(
+                                            make_item(st, orig_start, key, node)
+                                        )
+                                elif key not in col_seen:
+                                    col_seen.add(key)
+                                    ni = make_item(st, orig_start, key, node)
+                                    col_add(ni)
+                                    if st.expect_sid >= 0:
+                                        col_waiting[st.expect_sid].append(ni)
+                                    items_append(ni)
+
+            elif (
+                item._state.is_nt
+                if type(item) is _FastItem
+                else item.expect in non_terminals
+            ):
+                exp_sid = (
+                    item._state.expect_sid
+                    if type(item) is _FastItem
+                    else get_sym_id(item.expect)
+                )
+                if exp_sid not in predicted:
+                    predicted.add(exp_sid)
+                    cached_pred = pred_cache.get(exp_sid)
+                    if cached_pred is not None:
+                        (
+                            t_all,
+                            nt_all,
+                            e_states,
+                            t_always,
+                            t_by_char,
+                            nt_always,
+                            nt_by_char,
+                        ) = cached_pred
+                        if lookahead is not None:
+                            for st in t_always:
+                                key = st.sid_shifted | i
+                                if key not in scan_seen:
+                                    scan_seen.add(key)
+                                    scan_add(make_item(st, i, key))
+                            t_extra = t_by_char.get(lookahead)
+                            if t_extra is not None:
+                                for st in t_extra:
+                                    key = st.sid_shifted | i
+                                    if key not in scan_seen:
+                                        scan_seen.add(key)
+                                        scan_add(make_item(st, i, key))
+                            for st in nt_always:
+                                key = st.sid_shifted | i
+                                if key not in col_seen:
+                                    col_seen.add(key)
+                                    ni = make_item(st, i, key)
+                                    col_add(ni)
+                                    if st.expect_sid >= 0:
+                                        col_waiting[st.expect_sid].append(ni)
+                                    items_append(ni)
+                            nt_extra = nt_by_char.get(lookahead)
+                            if nt_extra is not None:
+                                for st in nt_extra:
+                                    key = st.sid_shifted | i
+                                    if key not in col_seen:
+                                        col_seen.add(key)
+                                        ni = make_item(st, i, key)
+                                        col_add(ni)
+                                        if st.expect_sid >= 0:
+                                            col_waiting[st.expect_sid].append(ni)
+                                        items_append(ni)
+                        else:
+                            for st in t_all:
+                                key = st.sid_shifted | i
+                                if key not in scan_seen:
+                                    scan_seen.add(key)
+                                    scan_add(make_item(st, i, key))
+                            for st in nt_all:
+                                key = st.sid_shifted | i
+                                if key not in col_seen:
+                                    col_seen.add(key)
+                                    ni = make_item(st, i, key)
+                                    col_add(ni)
+                                    if st.expect_sid >= 0:
+                                        col_waiting[st.expect_sid].append(ni)
+                                    items_append(ni)
+                        for st in e_states:
+                            key = st.sid_shifted | i
+                            if key not in col_seen:
+                                col_seen.add(key)
+                                ni = make_item(st, i, key)
+                                col_add(ni)
+                                items_append(ni)
+
+                if exp_sid in held_completions:
+                    if type(item) is _FastItem:
+                        st = item._state.next_state
+                    else:
+                        st = get_state(item.rule, item.ptr + 1)
+                    it_start = item.start
+                    label = (st.s, it_start, i)
+                    node = node_cache.get(label)
+                    if node is None:
+                        node = symbol_node(*label)
+                        node_cache[label] = node
+                    node.add_family(
+                        st.s, st.rule, it_start, item.node, held_completions[exp_sid]
+                    )
+                    key = st.sid_shifted | it_start
+                    if st.is_term:
+                        if key not in scan_seen:
+                            scan_seen.add(key)
+                            scan_add(make_item(st, it_start, key, node))
+                    elif key not in col_seen:
+                        col_seen.add(key)
+                        ni = make_item(st, it_start, key, node)
+                        col_add(ni)
+                        if st.expect_sid >= 0:
+                            col_waiting[st.expect_sid].append(ni)
+                        items_append(ni)
+
+    orig_parse = getattr(parser_impl, "_parse", None)
+    if orig_parse is not None:
+        def _parse_with_lookahead(lexer: Any, *args: Any, **kwargs: Any) -> Any:
+            prev_txt = current_text[0]
+            if isinstance(lexer, str):
+                current_text[0] = lexer
+            else:
+                st_obj = getattr(lexer, "state", None)
+                t_val = getattr(st_obj, "text", None) if st_obj is not None else getattr(lexer, "text", None)
+                current_text[0] = t_val if isinstance(t_val, str) else None
+            try:
+                return orig_parse(lexer, *args, **kwargs)
+            finally:
+                current_text[0] = prev_txt
+
+        parser_impl._parse = _parse_with_lookahead
+
+    parser_impl.predict_and_complete = fast_predict_and_complete
+    parser_impl._asciidoctrine_optimized = True
+    
 # NOTE: Lark's built-in `cache=` option is implemented only for the LALR(1) parser
 # (raises ConfigurationError when parser="earley"). AsciiDoctrine grammar requires
 # the Earley parser due to language ambiguity, so grammar disk caching via Lark's
@@ -1825,21 +2694,19 @@ def get_document_parser(
         grammar = f.read()
 
     if authority_schemes or opaque_schemes:
-        custom_uri_rule = build_uri_terminal(
-            list(authority_schemes), list(opaque_schemes)
-        )
-        grammar = re.sub(
-            r"^URI\.3:.*$", lambda m: custom_uri_rule, grammar, flags=re.MULTILINE
-        )
+        # Validate custom scheme syntax eagerly even though URI lexing runs in Pass 2
+        build_uri_terminal(list(authority_schemes), list(opaque_schemes))
 
+    block_grammar = _build_block_grammar(grammar)
     parser = Lark(
-        grammar,
+        block_grammar,
         start="document",
         parser="earley",
         ambiguity="resolve",
         propagate_positions=True,
     )
     _DOCUMENT_PARSERS[cache_key] = parser
+    _optimize_earley_parser(parser)
     return parser
 
 
@@ -1848,13 +2715,19 @@ def get_document_parser(
 # the Earley parser due to language ambiguity, so grammar disk caching via Lark's
 # `cache=` is deferred until Lark supports Earley parser serialization.
 # In-memory parser caching across calls within the process is handled by _INLINE_PARSERS.
-def get_inline_parser(grammar_file: str = DEFAULT_GRAMMAR) -> Lark:
+def get_inline_parser(
+    grammar_file: str = DEFAULT_GRAMMAR,
+    extra_authority_schemes: tuple[str, ...] | None = None,
+    extra_opaque_schemes: tuple[str, ...] | None = None,
+) -> Lark:
     """
     Returns a cached compiled Lark Earley parser for inline formatting parsing.
-    Recompiles only when grammar path or file modification timestamp changes.
+    Recompiles only when grammar path, file modification timestamp, or custom URI schemes change.
     """
+    authority_schemes = tuple(extra_authority_schemes or ())
+    opaque_schemes = tuple(extra_opaque_schemes or ())
     mtime = os.path.getmtime(grammar_file) if os.path.exists(grammar_file) else 0.0
-    cache_key = (grammar_file, mtime)
+    cache_key = (grammar_file, mtime, authority_schemes, opaque_schemes)
 
     if cache_key in _INLINE_PARSERS:
         return _INLINE_PARSERS[cache_key]
@@ -1862,14 +2735,24 @@ def get_inline_parser(grammar_file: str = DEFAULT_GRAMMAR) -> Lark:
     with open(grammar_file, encoding="utf-8") as f:
         grammar = f.read()
 
+    if authority_schemes or opaque_schemes:
+        custom_uri_rule = build_uri_terminal(
+            list(authority_schemes), list(opaque_schemes)
+        )
+        grammar = re.sub(
+            r"^URI\.3:.*$", lambda m: custom_uri_rule, grammar, flags=re.MULTILINE
+        )
+
+    inline_grammar = _build_inline_grammar(grammar)
     parser = Lark(
-        grammar,
+        inline_grammar,
         start="text_content",
         parser="earley",
         ambiguity="resolve",
         propagate_positions=True,
     )
     _INLINE_PARSERS[cache_key] = parser
+    _optimize_earley_parser(parser)
     return parser
 
 
@@ -1891,6 +2774,12 @@ def parse_inlines(
 
     List of `Node` AST inline instances.
     """
+    if not source:
+        return []
+
+    if not _INLINE_TRIGGER_RE.search(source):
+        return [Text(source)]
+
     parser = get_inline_parser(grammar_file=grammar_file)
     try:
         tree = parser.parse(source)

@@ -12,9 +12,9 @@ document_title: DOC_TITLE_LEAD WHITESPACE text_content _NEWLINE
 
 AUTHOR_SPECIAL_CHARS: /[<>;,.@\-_]/
 
-block: attributed_block | blank_line | attribute_entry | comment | block_macro | thematic_break | page_break
+?block: attributed_block | blank_line | attribute_entry | comment | block_macro | thematic_break | page_break
 
-blank_line: _NEWLINE+
+blank_line: _NEWLINE
 
 comment: "//" [COMMENT_CONTENT] _NEWLINE
 COMMENT_CONTENT: /[^\n]+/
@@ -23,7 +23,7 @@ attributed_block: (block_metadata)* (section | ulist | olist | dlist | colist | 
 
 attributed_simple_block: (block_metadata)* (ulist | olist | dlist | colist | listing_block | literal_block | passthrough_block | outer_listing_block | outer_literal_block | outer_passthrough_block | outer_comment_block | shorthand_admonition | indented_literal | paragraph)
 
-block_metadata: block_title | attribute_list | anchor
+?block_metadata: block_title | attribute_list | anchor
 block_title.5: BLOCK_TITLE_PREFIX [text_content] _NEWLINE
 
 // Sections and Titles
@@ -54,7 +54,6 @@ ulist_item.5: ULIST_MARKER [CHECKBOX] list_item_principal_content _NEWLINE
 olist_item.5: OLIST_MARKER [CHECKBOX] list_item_principal_content _NEWLINE
 
 colist_item.5: "<" NUMBER ">" [WHITESPACE] list_item_principal_content _NEWLINE
-
 
 ?dlist_nested_2: dlist_5 | dlist_4 | dlist_3
 ?dlist_nested_3: dlist_5 | dlist_4 | dlist_2
@@ -99,7 +98,7 @@ anchor.15: "[[" WORD "]]" _NEWLINE
 
 // Tables
 table.50: TABLE_DELIM _NEWLINE (table_cell | _NEWLINE)* TABLE_DELIM _NEWLINE?
-table_cell.100: [table_cell_spec] TABLE_CELL
+table_cell.100: table_cell_spec? TABLE_CELL
 
 table_cell_spec: (span_spec | multiplier_spec)? (align_spec)? [STYLE_SPEC]
 
@@ -113,11 +112,9 @@ table_cell_spec: (span_spec | multiplier_spec)? (align_spec)? [STYLE_SPEC]
 
 TABLE_DELIM.30: "|==="
 
-
 HORIZ_ALIGN: "<" | ">" | "^"
 VERT_ALIGN: "." ("<" | ">" | "^")
 STYLE_SPEC: /[adehlms]/
-
 
 // Listing and Literal Blocks
 listing_block: LISTING_DELIM _NEWLINE LISTING_CONTENT _NEWLINE LISTING_DELIM _NEWLINE?
@@ -131,7 +128,7 @@ outer_passthrough_block.10000: OUTER_PASSTHROUGH_START _NEWLINE OUTER_PASSTHROUG
 outer_comment_block.10000: OUTER_COMMENT_START _NEWLINE OUTER_COMMENT_CONTENT _NEWLINE OUTER_COMMENT_END _NEWLINE?
 
 // Basic content (no containers)
-basic_block: attributed_simple_block | blank_line
+?basic_block: attributed_simple_block | blank_line
 
 // Delimited Blocks with Nesting Support
 admonition: admonition_4 | admonition_5 | admonition_6
@@ -176,6 +173,26 @@ attribute_reference.2: LBRACE ATTR_NAME RBRACE
 ?base_inline: attribute_reference | inline_attribute_list | double_quoted | single_quoted | inline_image | icon_inline | inline_indexterm_macro | inline_indexterm_flow_triple | inline_indexterm_flow_double | inline_anchor | inline_xref | inline_bibref | inline_link | bare_url_link | bare_email_link | inline_break | inline_kbd | inline_button | inline_menu | inline_callout | inline_stem | inline_asciimath | inline_latexmath | inline_pass_macro | inline_triple_plus | WHITESPACE | COLON | WORD_WITH_UNDERSCORE | WORD | NUMBER | LBRACE | RBRACE | EQUALS | LSQB | BACKTICK | LT | GT | PLUS | LPAR | RPAR
 
 ?inline_element: unconstrained_bold | bold | unconstrained_italic | italic | unconstrained_monospace | monospace | unconstrained_marked | marked | superscript | subscript | footnote | footnoteref | base_inline | RSQB | ASTERISK | UNDERSCORE | CIRCUMFLEX | TILDE | HASH
+
+_span_common_inline: unconstrained_monospace | monospace | footnote | footnoteref | base_inline | RSQB
+
+bold_content: bold_inline_element+
+?bold_inline_element: unconstrained_italic | italic | unconstrained_marked | marked | superscript | subscript | _span_common_inline | UNDERSCORE | CIRCUMFLEX | TILDE | HASH
+
+italic_content: italic_inline_element+
+?italic_inline_element: unconstrained_bold | bold | unconstrained_marked | marked | superscript | subscript | _span_common_inline | ASTERISK | CIRCUMFLEX | TILDE | HASH
+
+marked_content: marked_inline_element+
+?marked_inline_element: unconstrained_bold | bold | unconstrained_italic | italic | superscript | subscript | _span_common_inline | ASTERISK | UNDERSCORE | CIRCUMFLEX | TILDE
+
+unconstrained_marked_content: unconstrained_marked_inline_element+
+?unconstrained_marked_inline_element: unconstrained_bold | bold | unconstrained_italic | italic | marked | superscript | subscript | _span_common_inline | ASTERISK | UNDERSCORE | CIRCUMFLEX | TILDE
+
+superscript_content: superscript_inline_element+
+?superscript_inline_element: unconstrained_bold | bold | unconstrained_italic | italic | unconstrained_marked | marked | subscript | _span_common_inline | ASTERISK | UNDERSCORE | TILDE | HASH
+
+subscript_content: subscript_inline_element+
+?subscript_inline_element: unconstrained_bold | bold | unconstrained_italic | italic | unconstrained_marked | marked | superscript | _span_common_inline | ASTERISK | UNDERSCORE | CIRCUMFLEX | HASH
 
 footnote_text_content: footnote_inline_element+
 ?footnote_inline_element: unconstrained_bold | bold | unconstrained_italic | italic | unconstrained_monospace | monospace | unconstrained_marked | marked | superscript | subscript | footnote | footnoteref | base_inline | ASTERISK | UNDERSCORE | CIRCUMFLEX | TILDE | HASH
@@ -244,25 +261,6 @@ superscript.2: CIRCUMFLEX superscript_content CIRCUMFLEX
 subscript.2: TILDE subscript_content TILDE
 double_quoted: "\"`" text_content "`\""
 single_quoted: "'`" text_content "`'"
-
-bold_content: bold_inline_element+
-?bold_inline_element: unconstrained_italic | italic | unconstrained_monospace | monospace | unconstrained_marked | marked | superscript | subscript | footnote | footnoteref | base_inline | RSQB | UNDERSCORE | CIRCUMFLEX | TILDE | HASH
-
-italic_content: italic_inline_element+
-?italic_inline_element: unconstrained_bold | bold | unconstrained_monospace | monospace | unconstrained_marked | marked | superscript | subscript | footnote | footnoteref | base_inline | RSQB | ASTERISK | CIRCUMFLEX | TILDE | HASH
-
-marked_content: marked_inline_element+
-?marked_inline_element: unconstrained_bold | bold | unconstrained_italic | italic | unconstrained_monospace | monospace | superscript | subscript | footnote | footnoteref | base_inline | RSQB | ASTERISK | UNDERSCORE | CIRCUMFLEX | TILDE
-
-unconstrained_marked_content: unconstrained_marked_inline_element+
-?unconstrained_marked_inline_element: unconstrained_bold | bold | unconstrained_italic | italic | unconstrained_monospace | monospace | marked | superscript | subscript | footnote | footnoteref | base_inline | RSQB | ASTERISK | UNDERSCORE | CIRCUMFLEX | TILDE
-
-superscript_content: superscript_inline_element+
-?superscript_inline_element: unconstrained_bold | bold | unconstrained_italic | italic | unconstrained_monospace | monospace | unconstrained_marked | marked | subscript | footnote | footnoteref | base_inline | RSQB | ASTERISK | UNDERSCORE | TILDE | HASH
-
-subscript_content: subscript_inline_element+
-?subscript_inline_element: unconstrained_bold | bold | unconstrained_italic | italic | unconstrained_monospace | monospace | unconstrained_marked | marked | superscript | footnote | footnoteref | base_inline | RSQB | ASTERISK | UNDERSCORE | CIRCUMFLEX | HASH
-
 
 // --- Terminals ---
 
