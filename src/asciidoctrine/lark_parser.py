@@ -393,33 +393,56 @@ class AsciiDocTransformer(
         if not raw:
             return []
         has_custom = bool(self._extra_authority_schemes or self._extra_opaque_schemes)
-        if not _INLINE_TRIGGER_RE.search(raw) and not (has_custom and ":" in raw):
+        has_loc = (
+            tok.line is not None
+            and tok.column is not None
+            and tok.end_line is not None
+            and tok.end_column is not None
+        )
+
+        first_match = _INLINE_TRIGGER_RE.search(raw)
+        if first_match is None and not (has_custom and ":" in raw):
             node = Text(raw)
-            if (
-                tok.line is not None
-                and tok.column is not None
-                and tok.end_line is not None
-                and tok.end_column is not None
-            ):
+            if has_loc:
                 node.location = [
                     {"line": tok.line, "col": tok.column},
                     {"line": tok.end_line, "col": tok.end_column - 1},
                 ]
             return [node]
 
+        prefix = ""
+        suffix = ""
+        p_end = 0
+        s_start = len(raw)
+
+        if first_match is not None and not (has_custom and ":" in raw) and len(raw) >= 32:
+            cut_p = raw.rfind(" ", 0, first_match.start())
+            if cut_p >= 15:
+                p_end = cut_p + 1
+                prefix = raw[:p_end]
+
+            last_end = first_match.end()
+            for m in _INLINE_TRIGGER_RE.finditer(raw, last_end):
+                last_end = m.end()
+            cut_s = raw.find(" ", last_end)
+            if cut_s != -1 and (len(raw) - cut_s) >= 16:
+                s_start = cut_s
+                suffix = raw[s_start:]
+
+        middle = raw[p_end:s_start]
         parser = get_inline_parser(
             grammar_file=self._grammar_file,
             extra_authority_schemes=self._extra_authority_schemes,
             extra_opaque_schemes=self._extra_opaque_schemes,
         )
         try:
-            inline_tree = parser.parse(raw)
+            inline_tree = parser.parse(middle)
         except UnexpectedInput as e:
-            context = e.get_context(raw)
+            context = e.get_context(middle)
             expected_str = _format_expected_terminals(e)
             context_display = f"{context}\n{expected_str}" if expected_str else context
             err_line = (tok.line or 1) + (e.line - 1 if e.line and e.line > 0 else 0)
-            err_col = (tok.column or 1) + (e.column - 1 if e.column and e.column > 0 else 0)
+            err_col = (tok.column or 1) + p_end + (e.column - 1 if e.column and e.column > 0 else 0)
             message = f"Syntax error at line {err_line}, column {err_col}.\n{context_display}"
             raise AsciiDocSyntaxError(
                 message, line=err_line, column=err_col, context=context_display
@@ -435,10 +458,41 @@ class AsciiDocTransformer(
 
         if tok.line is not None and tok.column is not None:
             line_off = tok.line - 1
-            col_off = tok.column - 1
+            col_off = (tok.column - 1) + p_end
             if line_off or col_off:
                 for n in nodes:
                     _shift_node_locations(n, line_off, col_off)
+
+        if prefix:
+            if nodes and isinstance(nodes[0], Text):
+                t_attr = "value" if hasattr(nodes[0], "value") else "text"
+                setattr(nodes[0], t_attr, prefix + getattr(nodes[0], t_attr))
+                if has_loc and nodes[0].location:
+                    nodes[0].location[0] = {"line": tok.line, "col": tok.column}
+            else:
+                p_node = Text(prefix)
+                if has_loc:
+                    p_node.location = [
+                        {"line": tok.line, "col": tok.column},
+                        {"line": tok.line, "col": tok.column + p_end - 1},
+                    ]
+                nodes.insert(0, p_node)
+
+        if suffix:
+            if nodes and isinstance(nodes[-1], Text):
+                t_attr = "value" if hasattr(nodes[-1], "value") else "text"
+                setattr(nodes[-1], t_attr, getattr(nodes[-1], t_attr) + suffix)
+                if has_loc and nodes[-1].location:
+                    nodes[-1].location[1] = {"line": tok.end_line, "col": tok.end_column - 1}
+            else:
+                s_node = Text(suffix)
+                if has_loc:
+                    s_node.location = [
+                        {"line": tok.end_line, "col": tok.column + s_start},
+                        {"line": tok.end_line, "col": tok.end_column - 1},
+                    ]
+                nodes.append(s_node)
+
         return nodes
 
     def _set_location_from_meta(self, node: Node, meta: Any) -> Node:
