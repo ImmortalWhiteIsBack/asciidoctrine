@@ -147,6 +147,7 @@ Explore detailed design and usage documentation for library users and developers
 architecture
 how-to-custom-renderer
 feature-matrix
+benchmarking
 contributing
 changelog
 apidocs/index

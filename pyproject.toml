@@ -32,7 +32,7 @@ dependencies = [
 "PyPI" = "https://pypi.org/project/asciidoctrine/"
 
 [project.optional-dependencies]
-test = ["pytest", "ruff", "mypy", "docutils", "types-docutils", "sphinx", "pytest-pyodide", "playwright", "pytest-cov", "pytest-xdist", "asciidoctest>=0.2.0a2; python_version >= '3.14'", "asciidocstring>=0.1.0a6; python_version >= '3.14'"]
+test = ["pytest", "ruff", "mypy", "docutils", "types-docutils", "sphinx", "pytest-pyodide", "playwright", "pytest-cov", "pytest-xdist", "pytest-benchmark>=4.0.0", "asciidoctest>=0.2.0a2; python_version >= '3.14'", "asciidocstring>=0.1.0a6; python_version >= '3.14'"]
 docs = ["sphinx", "sphinx-rtd-theme", "sphinx-asciidoctrine>=0.1.0a2", "sphinx-autodoc2"]
 bench = ["pytest-benchmark>=4.0.0", "py-spy>=0.3.14", "snakeviz>=2.2.0", "memray>=1.13.0; sys_platform != 'win32'"]
 
