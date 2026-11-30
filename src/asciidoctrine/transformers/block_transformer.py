@@ -38,6 +38,7 @@ from .base_transformer import BaseTransformer
 
 _PLAIN_CELL_MARKUP_CHARS = frozenset("*_`#[]{}<>:+~^")
 
+
 class BlockTransformer(BaseTransformer):
     """
     Mixin class for block-level AsciiDoc transformations.

@@ -10,6 +10,11 @@
 * **Plain-Prose and Table-Cell Fast Paths:**
   * Added `_INLINE_TRIGGER_RE` (and included `@` in `_INLINE_FAST_PATH_STOP_CHARS`) in `lark_parser.py` so `parse_inlines` and Pass-2 token parsing return `Text` nodes directly when no inline triggers are present.
   * Added a fast path in `BlockTransformer` (`_PLAIN_CELL_MARKUP_CHARS`) to build `Paragraph(inlines=[Text(content_str)])` directly for plain, single-line, non-`a`-style table cells instead of calling `parse_to_ast`.
+- **Measured Speedup Summary** (vs. pre-optimization baseline across 21 matched documents via `bin/bench.py`):
+  - **Overall geometric mean:** **27.20x** faster Pass-1 parsing and **18.25x** faster end-to-end AST construction, with **38.8%–96.3%** fewer Earley chart items.
+  - **Repository documentation:** **11.37x–20.98x** end-to-end speedup (`README.adoc` 20.16s -> 0.96s / **20.98x**, `docs/index.adoc` 22.65s -> 1.18s / **19.23x**, `docs/feature-matrix.adoc` 45.71s -> 3.09s / **14.81x**, `docs/architecture.adoc` 21.37s -> 1.61s / **13.28x**, `CHANGELOG.adoc` 69.42s -> 6.11s / **11.37x**).
+  - **Synthetic scaling & tables:** **30.76x–46.33x** on plain prose, **37.25x–38.74x** on multi-paragraph documents, **33.96x–53.28x** on large tables, and **9.83x–10.60x** on inline-dense prose.
+  - **Standalone `parse_inlines()`:** **4.96x–7.54x** faster on formatted text, unmatched delimiters, and macros/URIs; **1,445x–1,853x** faster on plain-text fast paths.
 * **Lark Earley Parser Optimizations (`_optimize_earley_parser`):**
   - Modified Lark's Earley parser in `lark_parser.py` by adding `_EarleyState` and `_FastItem` with precomputed state metadata (`is_nt`, `origin`, integer symbol IDs), integer bit-packed keys/hashes, and cached `next_state` transitions, paired with `pred_cache` and per-column `waiting_cache` in `fast_predict_and_complete`.
   - Added conservative static 1-character `FIRST₁` pre-indexing (`_regex_first_chars` and character-indexed `pred_cache` tables) in `_optimize_earley_parser` with lookahead gating in `fast_predict_and_complete`, pruning impossible Earley predictions in O(1) while preserving 100% AST parity.

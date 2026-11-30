@@ -4,16 +4,16 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass
 import gc
 import json
 import math
-from pathlib import Path
 import statistics
 import sys
 import time
 import tracemalloc
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -22,8 +22,8 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from asciidoctrine.lark_parser import (  # noqa: E402
-    ASTSyntaxAuditor,
     AsciiDocTransformer,
+    ASTSyntaxAuditor,
     clear_parser_cache,
     get_document_parser,
     get_inline_parser,
@@ -31,7 +31,6 @@ from asciidoctrine.lark_parser import (  # noqa: E402
     resolve_list_continuations,
 )
 from asciidoctrine.preprocessor import Preprocessor  # noqa: E402
-
 
 QUICK_CASES = {
     "repo_sample",
@@ -126,7 +125,9 @@ def probe_earley_chart(lark_instance: Any):
         engine.predict_and_complete = orig_pac
 
 
-def build_repo_corpus(root: Path = REPO_ROOT, *, include_heavy: bool = False) -> dict[str, str]:
+def build_repo_corpus(
+    root: Path = REPO_ROOT, *, include_heavy: bool = False
+) -> dict[str, str]:
     """Loads real repository .adoc fixtures and optional multi-doc concatenations."""
     candidates = {
         "repo_sample": root / "examples" / "sample_doc.adoc",
@@ -144,7 +145,12 @@ def build_repo_corpus(root: Path = REPO_ROOT, *, include_heavy: bool = False) ->
 
     large_parts = [
         corpus[k]
-        for k in ("repo_changelog", "repo_docs_matrix", "repo_docs_arch", "repo_docs_index")
+        for k in (
+            "repo_changelog",
+            "repo_docs_matrix",
+            "repo_docs_arch",
+            "repo_docs_index",
+        )
         if k in corpus
     ]
     if large_parts and include_heavy:
@@ -156,7 +162,9 @@ def build_repo_corpus(root: Path = REPO_ROOT, *, include_heavy: bool = False) ->
     return corpus
 
 
-def build_scaling_corpus(*, include_heavy: bool = False) -> dict[str, tuple[str, int, str]]:
+def build_scaling_corpus(
+    *, include_heavy: bool = False
+) -> dict[str, tuple[str, int, str]]:
     """
     Returns {case_name: (family, scale_n, adoc_source)} across 1x/2x/4x/8x sizes
     with consistent case IDs for exact apples-to-apples comparisons.
@@ -168,7 +176,11 @@ def build_scaling_corpus(*, include_heavy: bool = False) -> dict[str, tuple[str,
             f"Line {i} contains plain ASCII prose words for paragraph continuation testing."
             for i in range(lines)
         )
-        cases[f"single_paragraph_{lines}L"] = ("single_paragraph", lines, f"= Title\n\n{body}\n")
+        cases[f"single_paragraph_{lines}L"] = (
+            "single_paragraph",
+            lines,
+            f"= Title\n\n{body}\n",
+        )
 
     for blocks in (50, 100, 200, 400):
         para = (
@@ -177,7 +189,11 @@ def build_scaling_corpus(*, include_heavy: bool = False) -> dict[str, tuple[str,
             "Third sentence closing the paragraph cleanly."
         )
         body = "\n\n".join([para] * blocks)
-        cases[f"many_paragraphs_{blocks}B"] = ("many_paragraphs", blocks, f"= Title\n\n{body}\n")
+        cases[f"many_paragraphs_{blocks}B"] = (
+            "many_paragraphs",
+            blocks,
+            f"= Title\n\n{body}\n",
+        )
 
     for items in (25, 50, 100, 200):
         body = "\n".join(
@@ -211,7 +227,11 @@ def build_scaling_corpus(*, include_heavy: bool = False) -> dict[str, tuple[str,
             ]
         )
         cases[f"prose_plain_{lines}B"] = ("prose_plain", lines, f"= Title\n\n{plain}\n")
-        cases[f"prose_inline_dense_{lines}B"] = ("prose_inline_dense", lines, f"= Title\n\n{dense}\n")
+        cases[f"prose_inline_dense_{lines}B"] = (
+            "prose_inline_dense",
+            lines,
+            f"= Title\n\n{dense}\n",
+        )
 
     for rows in (25, 50, 100, 200):
         row_text = "\n".join(
@@ -221,7 +241,7 @@ def build_scaling_corpus(*, include_heavy: bool = False) -> dict[str, tuple[str,
         cases[f"large_table_{rows}R"] = (
             "large_table",
             rows,
-            f"= Title\n\n[cols=\"1,1,1,1\"]\n|===\n{row_text}\n|===\n",
+            f'= Title\n\n[cols="1,1,1,1"]\n|===\n{row_text}\n|===\n',
         )
 
     return cases
@@ -231,7 +251,9 @@ def build_inline_corpus() -> dict[str, str]:
     """Isolated inline strings for benchmarking parse_inlines (start='text_content')."""
     return {
         "inline_plain_short": "Plain sentence without any inline markup delimiters at all.",
-        "inline_plain_long": " ".join(["Plain prose word sequence for baseline scanning."] * 25),
+        "inline_plain_long": " ".join(
+            ["Plain prose word sequence for baseline scanning."] * 25
+        ),
         "inline_formatted": (
             "Text with *constrained bold*, **unconstrained**bold, _italic_, "
             "`monospace {attr}`, #marked#, ^sup^, and ~sub~ spans."
@@ -393,7 +415,9 @@ def measure_document_case(
     }
 
 
-def measure_inline_case(name: str, text: str, *, warmup: int = 2, rounds: int = 10) -> dict[str, Any]:
+def measure_inline_case(
+    name: str, text: str, *, warmup: int = 2, rounds: int = 10
+) -> dict[str, Any]:
     parser = get_inline_parser()
     for _ in range(warmup):
         parse_inlines(text)
@@ -471,7 +495,7 @@ def print_report(
         for r in doc_results:
             e = r["earley"]
             print(
-                f"{r['name']:<26} {r['bytes']/1024:>6.1f} "
+                f"{r['name']:<26} {r['bytes'] / 1024:>6.1f} "
                 f"{r['preprocess_ms']:>6.1f} {r['lark_parse_ms']:>8.1f} "
                 f"{r['lark_parse_nogc_ms']:>8.1f} {r['gc_overhead_pct']:>4.0f}% "
                 f"{r['transform_ms']:>7.1f} {r['post_audit_ms']:>6.1f} "
@@ -520,11 +544,15 @@ def _fmt_pct_delta(base_val: float, curr_val: float) -> str:
     return f"{pct:+.1f}%"
 
 
-def print_comparison(base_payload: dict[str, Any], curr_payload: dict[str, Any]) -> None:
+def print_comparison(
+    base_payload: dict[str, Any], curr_payload: dict[str, Any]
+) -> None:
     """Prints an apples-to-apples diff between a saved baseline JSON and a candidate run."""
     base_docs = {d["name"]: d for d in base_payload.get("documents", [])}
     curr_docs = curr_payload.get("documents", [])
-    matched_docs = [(base_docs[c["name"]], c) for c in curr_docs if c["name"] in base_docs]
+    matched_docs = [
+        (base_docs[c["name"]], c) for c in curr_docs if c["name"] in base_docs
+    ]
 
     if matched_docs:
         print("\n=== Apples-to-Apples Document Comparison (Baseline vs Current) ===")
@@ -552,8 +580,14 @@ def print_comparison(base_payload: dict[str, Any], curr_payload: dict[str, Any])
                 f"{_fmt_pct_delta(bi, ci):>10}"
             )
         if parse_speedups and total_speedups:
-            geo_parse = math.exp(sum(math.log(max(x, 1e-6)) for x in parse_speedups) / len(parse_speedups))
-            geo_total = math.exp(sum(math.log(max(x, 1e-6)) for x in total_speedups) / len(total_speedups))
+            geo_parse = math.exp(
+                sum(math.log(max(x, 1e-6)) for x in parse_speedups)
+                / len(parse_speedups)
+            )
+            geo_total = math.exp(
+                sum(math.log(max(x, 1e-6)) for x in total_speedups)
+                / len(total_speedups)
+            )
             print("-" * len(hdr))
             print(
                 f"Geometric mean across {len(matched_docs)} matched docs: "
@@ -562,9 +596,13 @@ def print_comparison(base_payload: dict[str, Any], curr_payload: dict[str, Any])
 
     base_scale = {s["family"]: s for s in base_payload.get("scaling", [])}
     curr_scale = curr_payload.get("scaling", [])
-    matched_scale = [(base_scale[s["family"]], s) for s in curr_scale if s["family"] in base_scale]
+    matched_scale = [
+        (base_scale[s["family"]], s) for s in curr_scale if s["family"] in base_scale
+    ]
     if matched_scale:
-        print("\n=== Scaling Exponent Comparison (alpha: ~2.0 quadratic -> ~1.0 linear) ===")
+        print(
+            "\n=== Scaling Exponent Comparison (alpha: ~2.0 quadratic -> ~1.0 linear) ==="
+        )
         s_hdr = f"{'Family':<22} {'Base Time alpha':>15} {'Curr Time alpha':>15} {'Base Items alpha':>16} {'Curr Items alpha':>16}"
         print(s_hdr)
         print("-" * len(s_hdr))
@@ -609,7 +647,9 @@ def _write_json_checkpoint(
     return payload
 
 
-def _include_case(name: str, is_scaling: bool, tier: str, case_filter: str | None) -> bool:
+def _include_case(
+    name: str, is_scaling: bool, tier: str, case_filter: str | None
+) -> bool:
     if case_filter and case_filter not in name:
         return False
     if tier == "quick":
@@ -620,24 +660,54 @@ def _include_case(name: str, is_scaling: bool, tier: str, case_filter: str | Non
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Benchmark & profile AsciiDoctrine Earley parsing.")
-    ap.add_argument("--suite", choices=("all", "repo", "scaling", "inlines"), default="all")
+    ap = argparse.ArgumentParser(
+        description="Benchmark & profile AsciiDoctrine Earley parsing."
+    )
+    ap.add_argument(
+        "--suite", choices=("all", "repo", "scaling", "inlines"), default="all"
+    )
     ap.add_argument(
         "--tier",
         choices=("quick", "standard", "full"),
         default="full",
         help="Subset preset using identical case IDs for fast apples-to-apples checks.",
     )
-    ap.add_argument("--case", type=str, default=None, help="Substring filter for case names.")
+    ap.add_argument(
+        "--case", type=str, default=None, help="Substring filter for case names."
+    )
     ap.add_argument("--warmup", type=int, default=0)
     ap.add_argument("--rounds", type=int, default=1)
-    ap.add_argument("--heavy", action="store_true", help="Include long_dlist_200K and ~95-570 KB multi-doc bundles.")
-    ap.add_argument("--check-gc", action="store_true", help="Run extra GC-disabled pass to measure Gen-2 GC share.")
-    ap.add_argument("--cold-compile", action="store_true", help="Measure cold Lark grammar build.")
-    ap.add_argument("--tracemalloc", action="store_true", help="Measure peak Python heap MB.")
-    ap.add_argument("--json-out", type=Path, default=None, help="Write JSON report (checkpointed per case).")
-    ap.add_argument("--resume", action="store_true", help="Skip cases already saved in --json-out.")
-    ap.add_argument("--compare", type=Path, default=None, help="Compare run results against a baseline JSON.")
+    ap.add_argument(
+        "--heavy",
+        action="store_true",
+        help="Include long_dlist_200K and ~95-570 KB multi-doc bundles.",
+    )
+    ap.add_argument(
+        "--check-gc",
+        action="store_true",
+        help="Run extra GC-disabled pass to measure Gen-2 GC share.",
+    )
+    ap.add_argument(
+        "--cold-compile", action="store_true", help="Measure cold Lark grammar build."
+    )
+    ap.add_argument(
+        "--tracemalloc", action="store_true", help="Measure peak Python heap MB."
+    )
+    ap.add_argument(
+        "--json-out",
+        type=Path,
+        default=None,
+        help="Write JSON report (checkpointed per case).",
+    )
+    ap.add_argument(
+        "--resume", action="store_true", help="Skip cases already saved in --json-out."
+    )
+    ap.add_argument(
+        "--compare",
+        type=Path,
+        default=None,
+        help="Compare run results against a baseline JSON.",
+    )
     ap.add_argument(
         "--diff-only",
         nargs=2,
@@ -662,7 +732,11 @@ def main() -> None:
 
     compile_stats = None
     if args.cold_compile:
-        print("[compile] Measuring cold Lark grammar compilation...", file=sys.stderr, flush=True)
+        print(
+            "[compile] Measuring cold Lark grammar compilation...",
+            file=sys.stderr,
+            flush=True,
+        )
         compile_stats = benchmark_cold_compile()
 
     doc_cases: list[tuple[str, str, str | None, int | None]] = []
@@ -672,7 +746,9 @@ def main() -> None:
                 doc_cases.append((name, text, None, None))
 
     if args.suite in ("all", "scaling"):
-        for name, (family, scale_n, text) in build_scaling_corpus(include_heavy=args.heavy).items():
+        for name, (family, scale_n, text) in build_scaling_corpus(
+            include_heavy=args.heavy
+        ).items():
             if _include_case(name, True, args.tier, args.case):
                 doc_cases.append((name, text, family, scale_n))
 
@@ -683,7 +759,11 @@ def main() -> None:
         if name in existing_docs:
             res = existing_docs[name]
             doc_results.append(res)
-            print(f"[{idx}/{len(doc_cases)}] {name} (resumed)", file=sys.stderr, flush=True)
+            print(
+                f"[{idx}/{len(doc_cases)}] {name} (resumed)",
+                file=sys.stderr,
+                flush=True,
+            )
             continue
 
         kb = len(text.encode("utf-8")) / 1024.0
@@ -705,7 +785,9 @@ def main() -> None:
             scale_n=scale_n,
         )
         doc_results.append(res)
-        _write_json_checkpoint(args.json_out, compile_stats, doc_results, inline_results)
+        _write_json_checkpoint(
+            args.json_out, compile_stats, doc_results, inline_results
+        )
         print(
             f"done in {time.perf_counter() - t_case:.2f}s | "
             f"parse={res['lark_parse_ms']:.1f}ms | "
@@ -723,9 +805,13 @@ def main() -> None:
                 inline_results.append(existing_inlines[name])
             else:
                 inline_results.append(measure_inline_case(name, text))
-        _write_json_checkpoint(args.json_out, compile_stats, doc_results, inline_results)
+        _write_json_checkpoint(
+            args.json_out, compile_stats, doc_results, inline_results
+        )
 
-    curr_payload = _write_json_checkpoint(args.json_out, compile_stats, doc_results, inline_results)
+    curr_payload = _write_json_checkpoint(
+        args.json_out, compile_stats, doc_results, inline_results
+    )
     print_report(compile_stats, doc_results, curr_payload["scaling"], inline_results)
 
     if args.compare:

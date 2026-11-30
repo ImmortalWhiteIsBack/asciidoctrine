@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -18,9 +18,11 @@ from bench import (  # noqa: E402
     build_scaling_corpus,
     probe_earley_chart,
 )
+
 from asciidoctrine.lark_parser import (  # noqa: E402
     AsciiDocTransformer,
     get_document_parser,
+    get_inline_parser,
     parse_inlines,
     parse_to_ast,
 )
@@ -116,7 +118,10 @@ class TestParserBenchmarks:
 
     def test_isolated_lark_parse_stage(self, benchmark) -> None:
         corpus = build_repo_corpus()
-        source = corpus.get("repo_changelog") or build_scaling_corpus()["many_paragraphs_200B"][2]
+        source = (
+            corpus.get("repo_changelog")
+            or build_scaling_corpus()["many_paragraphs_200B"][2]
+        )
         processed = Preprocessor(None, strict=True).process(source)
         parser = get_document_parser()
         tree = benchmark(parser.parse, processed)
@@ -124,7 +129,10 @@ class TestParserBenchmarks:
 
     def test_isolated_transformer_stage(self, benchmark) -> None:
         corpus = build_repo_corpus()
-        source = corpus.get("repo_changelog") or build_scaling_corpus()["many_paragraphs_200B"][2]
+        source = (
+            corpus.get("repo_changelog")
+            or build_scaling_corpus()["many_paragraphs_200B"][2]
+        )
         processed = Preprocessor(None, strict=True).process(source)
         tree = get_document_parser().parse(processed)
         doc = benchmark(lambda: AsciiDocTransformer(strict=True).transform(tree))

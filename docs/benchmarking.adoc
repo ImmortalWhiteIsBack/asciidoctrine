@@ -1,0 +1,230 @@
+= Benchmarking AsciiDoctrine
+:toc: left
+:toclevels: 3
+
+AsciiDoctrine includes a built-in benchmark harness (`bin/bench.py`) for measuring end-to-end parsing throughput, stage-level latency, Earley chart expansion, and empirical asymptotic scaling across both real repository documents and synthetic stress corpora.
+
+== Methodology
+
+=== Pipeline Stage Instrumentation
+
+Every document benchmark measures four distinct stages of `parse_to_ast()` in isolation so regressions and speedups can be attributed accurately:
+
+* **`Pre`**: Input normalization and preprocessor passes.
+* **`Parse`**: Pass-1 Earley block grammar parsing (`Lark.parse()`), reported both with normal GC and with GC disabled (`NoGC` / `GC%`).
+* **`Xform`**: `AsciiDocTransformer` AST construction, including Pass-2 deferred inline parsing (`_parse_raw_inline_token`) and table-cell parsing.
+* **`Post`**: Post-parse AST normalization and finalization.
+
+=== Earley Chart & SPPF Metrics
+
+In addition to wall-clock milliseconds and throughput (`KB/s`), the harness instruments the Earley engine to record:
+
+* **`Cols`**: Number of Earley chart columns (tokens/positions scanned).
+* **`Items`**: Total Earley chart items created across all columns—a hardware-independent proxy for grammar ambiguity and `FIRST1` lookahead pruning effectiveness.
+* **`SPPF`**: Shared Packed Parse Forest nodes constructed during ambiguity resolution.
+
+=== Empirical Asymptotic Scaling
+
+For synthetic scaling families (`single_paragraph`, `many_paragraphs`, `long_ulist`, `long_dlist`, `prose_plain`, `prose_inline_dense`, `large_table`), `bin/bench.py` fits a power law stem:[T(N) \propto N^{\alpha}] across increasing document sizes:
+
+* **stem:[\alpha \approx 1.0]**: Linear scaling (`linear`).
+* **stem:[\alpha \ge 1.5]**: Super-linear / quadratic chart growth (`QUADRATIC!`), typically caused by unbounded right-recursive or ambiguous Earley list/table structures.
+
+=== Apples-to-Apples Comparisons
+
+Comparisons are computed per matched benchmark case using geometric mean across the matched corpus (`ParseSpd`, `TotSpd`, and `ItemsDelta`). Running with `--json-out` saves a machine-readable snapshot in `tmp/` (git-ignored) that can be passed to `--compare` on subsequent runs.
+
+== Measurements
+
+The table below compares the pre-optimization single-pass baseline (`tmp/baseline.json`) against the current two-pass architecture with Earley optimization (`_EarleyState`, `_FastItem`, static `FIRST1` lookahead pruning) and inline/table fast paths on Python 3.13 / `lark==1.3.1`:
+
+=== Real Repository Documents
+
+[cols="2,1,1,1,1,1,1", options="header"]
+|===
+| Document | Size | Baseline Total | Current Total | End-to-End Speedup | Current Throughput | Earley Items Delta
+
+| `repo_sample`
+| 0.3 KB
+| 1,218.9 ms
+| 199.3 ms
+| **6.12x**
+| 1.7 KB/s
+| -81.1%
+
+| `repo_complex_lists`
+| 0.2 KB
+| 746.1 ms
+| 63.6 ms
+| **11.73x**
+| 3.2 KB/s
+| -79.8%
+
+| `repo_readme` (`README.adoc`)
+| 8.9 KB
+| 20,163.3 ms
+| 960.9 ms
+| **20.98x**
+| 9.2 KB/s
+| -86.1%
+
+| `repo_docs_index` (`docs/index.adoc`)
+| 11.1 KB
+| 22,649.7 ms
+| 1,177.7 ms
+| **19.23x**
+| 9.5 KB/s
+| -84.5%
+
+| `repo_docs_arch` (`docs/architecture.adoc`)
+| 14.5 KB
+| 21,366.2 ms
+| 1,608.4 ms
+| **13.28x**
+| 9.0 KB/s
+| -92.3%
+
+| `repo_docs_matrix` (`docs/feature-matrix.adoc`)
+| 26.5 KB
+| 45,714.4 ms
+| 3,086.2 ms
+| **14.81x**
+| 8.6 KB/s
+| -84.7%
+
+| `repo_changelog` (`CHANGELOG.adoc`)
+| 44.5 KB
+| 69,423.6 ms
+| 6,105.9 ms
+| **11.37x**
+| 7.3 KB/s
+| -94.1%
+|===
+
+=== Synthetic Corpus & Standalone Inline Parser
+
+[cols="2,1,1,1,1", options="header"]
+|===
+| Benchmark | Baseline | Current | Speedup | Earley Items Delta
+
+| **21-doc Geometric Mean (Parse)**
+| 1.00x
+| —
+| **27.20x**
+| —
+
+| **21-doc Geometric Mean (End-to-End)**
+| 1.00x
+| —
+| **18.25x**
+| —
+
+| `many_paragraphs_200B` (36.5 KB)
+| 49,542.8 ms
+| 1,330.0 ms
+| **37.25x**
+| -89.6%
+
+| `prose_plain_160B` (12.1 KB)
+| 18,933.7 ms
+| 408.7 ms
+| **46.33x**
+| -87.7%
+
+| `prose_inline_dense_160B` (20.2 KB)
+| 45,505.3 ms
+| 4,630.2 ms
+| **9.83x**
+| -96.3%
+
+| `large_table_100R` (5.8 KB)
+| 56,157.2 ms
+| 1,653.5 ms
+| **33.96x**
+| -79.5%
+
+| `inline_plain_long` (1,224 chars)
+| 462,536.8 µs
+| 249.6 µs
+| **1,853.11x**
+| -81.2%
+
+| `inline_formatted` (116 chars)
+| 191,750.3 µs
+| 26,139.9 µs
+| **7.34x**
+| -70.9%
+
+| `inline_unmatched_delims` (128 chars)
+| 173,974.5 µs
+| 23,070.5 µs
+| **7.54x**
+| -72.6%
+
+| `inline_macros_and_uris` (189 chars)
+| 75,730.3 µs
+| 15,264.0 µs
+| **4.96x**
+| -77.2%
+|===
+
+== CLI Options
+
+Run `python bin/bench.py --help` to inspect all supported flags. Common workflows:
+
+[source,bash]
+----
+# Run the full 34-document + standalone inline suite and save a JSON report
+python bin/bench.py --json-out tmp/current.json
+
+# Compare the current working tree against a saved baseline snapshot
+python bin/bench.py --compare tmp/baseline.json --json-out tmp/current.json
+
+# Disable the Earley monkey-patch to measure stock Lark performance (A/B)
+ASCIIDOCTRINE_NO_EARLEY_OPT=1 python bin/bench.py --compare tmp/current.json
+----
+
+Key environment variables affecting benchmark runs:
+
+* `ASCIIDOCTRINE_NO_EARLEY_OPT=1`: Disables `_optimize_earley_parser` and falls back to stock Lark Earley parsing. Useful for isolating grammar/fast-path changes from Earley engine optimizations.
+
+== Comparison with Asciidoctor
+
+AsciiDoctrine and link:https://asciidoctor.org/[Asciidoctor] use fundamentally different parsing architectures, which explains both their performance gap and their different engineering trade-offs:
+
+[cols="1,2,2", options="header"]
+|===
+| Dimension | Asciidoctor (Ruby) | AsciiDoctrine (Python)
+
+| **Parsing Engine**
+| Hand-written, imperative line-oriented scanner and regex-driven recursive descent in Ruby (compiled C regex engine via Onigmo).
+| Declarative context-free grammar (`grammar.lark`) parsed by Lark's general Earley parser in pure Python, split into two passes (block + deferred inline).
+
+| **Typical Throughput**
+| Hundreds of KB/s to several MB/s on prose and documentation (typically ~10–50 ms for a 10–50 KB document).
+| ~7–30 KB/s after two-pass and Earley optimizations (~1s for a 9–11 KB doc, ~6s for a 45 KB changelog).
+
+| **Asymptotic Scaling**
+| Near-linear stem:[O(N)] across long lists, paragraphs, and tables.
+| Linear stem:[O(N)] on multi-paragraph prose; super-linear (stem:[\alpha \approx 1.7\text{--}2.3]) on single huge contiguous lists, definition lists, and tables due to Earley chart closure.
+
+| **Output Representation**
+| Direct Ruby object model coupled to HTML/DocBook/manpage converters.
+| Formal AsciiDoc Abstract Syntax Graph (ASG/AST) with 1-based source locations and strict TCK-oriented structural compliance.
+
+| **Extensibility & Spec Alignment**
+| Mature reference implementation with decades of edge-case heuristics.
+| Grammar-first design: syntax rules are readable, declarative, and directly testable against the official AsciiDoc TCK.
+|===
+
+=== Interpreting the Gap
+
+A general-purpose Earley parser written in pure Python will not match a hand-tuned Ruby/C regex scanner in raw throughput. The goal of AsciiDoctrine's optimization work is **interactive usability**—bringing typical repository documentation (5–15 KB) into the ~1 second range while preserving 100% grammar-driven AST fidelity and diagnostic accuracy.
+
+To benchmark Asciidoctor on the same corpus locally (if `asciidoctor` is installed on your `PATH`):
+
+[source,bash]
+----
+# Compare wall-clock time on README.adoc
+hyperfine "asciidoctor -o - README.adoc" "python -c \"from pathlib import Path; from asciidoctrine.lark_parser import parse_to_ast; parse_to_ast(Path('README.adoc').read_text(encoding='utf-8'))\""
+----

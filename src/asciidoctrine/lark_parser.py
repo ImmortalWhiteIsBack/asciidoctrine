@@ -1,18 +1,18 @@
 import copy
 import functools
+import inspect
 import os
 import re
 import tempfile
 import warnings
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any, cast
-
-from collections import defaultdict, deque
-from lark.parsers.earley_common import Item
 
 import platformdirs
 from lark import Discard, Lark, Token, Transformer, v_args
 from lark.exceptions import UnexpectedInput, VisitError
+from lark.parsers.earley_common import Item
 
 from .attributes import resolve_node_to_string
 from .loader import FileProvider
@@ -60,21 +60,41 @@ from .transformers.inline_transformer import InlineTransformer
 
 _INLINE_FAST_PATH_STOP_CHARS = frozenset("*_`#[]{}<>:+~^\\\"'()@\n\r")
 _INLINE_TRIGGER_RE = re.compile(
-    r'[*_`#\[\]{}<>~^\\\n\r]'
+    r"[*_`#\[\]{}<>~^\\\n\r]"
     r'|"`|`"' + r"|\'`|`\'"
-    r'|\(\(|\)\)| \+$|\+\+\+'
-    r'|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,5}'
-    r'|(?:footnote|footnoteref|indexterm|image|icon|link|anchor|xref|menu|kbd|btn|stem|asciimath|latexmath|pass|mailto|data|tel|sms):'
-    r'|(?:https?|ftps?|file|ircs?|wss?|git|ssh)://'
+    r"|\(\(|\)\)| \+$|\+\+\+"
+    r"|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,5}"
+    r"|(?:footnote|footnoteref|indexterm|image|icon|link|anchor|xref|menu|kbd|btn|stem|asciimath|latexmath|pass|mailto|data|tel|sms):"
+    r"|(?:https?|ftps?|file|ircs?|wss?|git|ssh)://"
 )
 
-_BLOCK_DROP_INLINE_TERMINALS = frozenset({
-    "WORD_WITH_UNDERSCORE", "OPEN_UNDERSCORE", "CLOSE_UNDERSCORE",
-    "OPEN_BACKTICK", "CLOSE_BACKTICK", "LBRACE", "RBRACE", "EQUALS",
-    "BACKTICK", "ASTERISK", "UNDERSCORE", "CIRCUMFLEX", "TILDE", "HASH",
-    "LT", "GT", "PLUS", "INLINE_BREAK", "LPAR", "RPAR",
-    "PASS_MACRO_CONTENT", "PASS_TRIPLE_CONTENT", "FN_ID",
-})
+_BLOCK_DROP_INLINE_TERMINALS = frozenset(
+    {
+        "WORD_WITH_UNDERSCORE",
+        "OPEN_UNDERSCORE",
+        "CLOSE_UNDERSCORE",
+        "OPEN_BACKTICK",
+        "CLOSE_BACKTICK",
+        "LBRACE",
+        "RBRACE",
+        "EQUALS",
+        "BACKTICK",
+        "ASTERISK",
+        "UNDERSCORE",
+        "CIRCUMFLEX",
+        "TILDE",
+        "HASH",
+        "LT",
+        "GT",
+        "PLUS",
+        "INLINE_BREAK",
+        "LPAR",
+        "RPAR",
+        "PASS_MACRO_CONTENT",
+        "PASS_TRIPLE_CONTENT",
+        "FN_ID",
+    }
+)
 
 
 def _build_block_grammar(full_grammar: str) -> str:
@@ -82,7 +102,8 @@ def _build_block_grammar(full_grammar: str) -> str:
     block_part, rest = full_grammar.split("// --- Inline Elements ---", 1)
     _, terminals_part = rest.split("// --- Terminals ---", 1)
     kept_term_lines = [
-        line for line in terminals_part.splitlines()
+        line
+        for line in terminals_part.splitlines()
         if not (
             (m := re.match(r"^([A-Z_][A-Z0-9_]*)(?:\.-?\d+)?:", line))
             and m.group(1) in _BLOCK_DROP_INLINE_TERMINALS
@@ -189,6 +210,7 @@ def _check_unclosed_inline_footnote(
                         column=raw_line.find(fn_type) + 1,
                         filepath=fn_origin_file,
                     ) from orig_exc
+
 
 class AsciiDocSyntaxError(ValueError):
     """Raised when AsciiDoc source parsing encounters a syntax error."""
@@ -405,8 +427,11 @@ class AsciiDocTransformer(
             node = Text(raw)
             if has_loc:
                 node.location = [
-                    {"line": tok.line, "col": tok.column},
-                    {"line": tok.end_line, "col": tok.end_column - 1},
+                    {"line": cast(int, tok.line), "col": cast(int, tok.column)},
+                    {
+                        "line": cast(int, tok.end_line),
+                        "col": cast(int, tok.end_column) - 1,
+                    },
                 ]
             return [node]
 
@@ -415,7 +440,11 @@ class AsciiDocTransformer(
         p_end = 0
         s_start = len(raw)
 
-        if first_match is not None and not (has_custom and ":" in raw) and len(raw) >= 32:
+        if (
+            first_match is not None
+            and not (has_custom and ":" in raw)
+            and len(raw) >= 32
+        ):
             cut_p = raw.rfind(" ", 0, first_match.start())
             if cut_p >= 15:
                 p_end = cut_p + 1
@@ -442,8 +471,14 @@ class AsciiDocTransformer(
             expected_str = _format_expected_terminals(e)
             context_display = f"{context}\n{expected_str}" if expected_str else context
             err_line = (tok.line or 1) + (e.line - 1 if e.line and e.line > 0 else 0)
-            err_col = (tok.column or 1) + p_end + (e.column - 1 if e.column and e.column > 0 else 0)
-            message = f"Syntax error at line {err_line}, column {err_col}.\n{context_display}"
+            err_col = (
+                (tok.column or 1)
+                + p_end
+                + (e.column - 1 if e.column and e.column > 0 else 0)
+            )
+            message = (
+                f"Syntax error at line {err_line}, column {err_col}.\n{context_display}"
+            )
             raise AsciiDocSyntaxError(
                 message, line=err_line, column=err_col, context=context_display
             ) from e
@@ -468,13 +503,19 @@ class AsciiDocTransformer(
                 t_attr = "value" if hasattr(nodes[0], "value") else "text"
                 setattr(nodes[0], t_attr, prefix + getattr(nodes[0], t_attr))
                 if has_loc and nodes[0].location:
-                    nodes[0].location[0] = {"line": tok.line, "col": tok.column}
+                    nodes[0].location[0] = {
+                        "line": cast(int, tok.line),
+                        "col": cast(int, tok.column),
+                    }
             else:
                 p_node = Text(prefix)
                 if has_loc:
                     p_node.location = [
-                        {"line": tok.line, "col": tok.column},
-                        {"line": tok.line, "col": tok.column + p_end - 1},
+                        {"line": cast(int, tok.line), "col": cast(int, tok.column)},
+                        {
+                            "line": cast(int, tok.line),
+                            "col": cast(int, tok.column) + p_end - 1,
+                        },
                     ]
                 nodes.insert(0, p_node)
 
@@ -483,13 +524,22 @@ class AsciiDocTransformer(
                 t_attr = "value" if hasattr(nodes[-1], "value") else "text"
                 setattr(nodes[-1], t_attr, getattr(nodes[-1], t_attr) + suffix)
                 if has_loc and nodes[-1].location:
-                    nodes[-1].location[1] = {"line": tok.end_line, "col": tok.end_column - 1}
+                    nodes[-1].location[1] = {
+                        "line": cast(int, tok.end_line),
+                        "col": cast(int, tok.end_column) - 1,
+                    }
             else:
                 s_node = Text(suffix)
                 if has_loc:
                     s_node.location = [
-                        {"line": tok.end_line, "col": tok.column + s_start},
-                        {"line": tok.end_line, "col": tok.end_column - 1},
+                        {
+                            "line": cast(int, tok.end_line),
+                            "col": cast(int, tok.column) + s_start,
+                        },
+                        {
+                            "line": cast(int, tok.end_line),
+                            "col": cast(int, tok.end_column) - 1,
+                        },
                     ]
                 nodes.append(s_node)
 
@@ -2033,6 +2083,7 @@ def clear_parser_cache() -> None:
     _DOCUMENT_PARSERS.clear()
     _INLINE_PARSERS.clear()
 
+
 class _EarleyState:
     """Precomputed static metadata for an Earley (rule, ptr) state."""
 
@@ -2113,8 +2164,11 @@ class _FastItem(Item):
 
     __slots__ = ("_state", "_key")
 
+    _state: "_EarleyState"
+    _key: int
+
     def advance(self) -> "_FastItem":
-        ns = self._state.next_state
+        ns = cast(_EarleyState, self._state.next_state)
         start = self.start
         it = object.__new__(_FastItem)
         it._state = ns
@@ -2136,16 +2190,27 @@ class _FastItem(Item):
             return True
         if type(other) is _FastItem:
             return self._key == other._key
-        return Item.__eq__(self, other)
+        if isinstance(other, Item):
+            return bool(
+                self.s == other.s
+                and self.start == other.start
+                and self.rule == other.rule
+            )
+        return False
 
     def __hash__(self) -> int:
         return self._hash
 
 
-
 def _regex_first_chars(pattern: str, flags: int = 0) -> frozenset[str] | None:
     """Conservative FIRST1 character set for a regex. None means any/unknown."""
-    import re._parser as sre_parse
+    try:
+        import re._parser as sre_parse
+    except ImportError:
+        try:
+            import sre_parse
+        except ImportError:
+            return None
 
     try:
         parsed = sre_parse.parse(pattern, flags)
@@ -2238,12 +2303,53 @@ def _regex_first_chars(pattern: str, flags: int = 0) -> frozenset[str] | None:
     return frozenset(chars)
 
 
+def _check_earley_capabilities(parser_impl: Any) -> str | None:
+    """Verify private Lark Earley internals match expected contracts."""
+    for attr in (
+        "predict_and_complete",
+        "_parse",
+        "predictions",
+        "TERMINALS",
+        "NON_TERMINALS",
+        "SymbolNode",
+    ):
+        if not hasattr(parser_impl, attr):
+            return f"missing {attr!r} on Earley parser"
+    try:
+        params = list(
+            inspect.signature(parser_impl.predict_and_complete).parameters.values()
+        )
+    except (TypeError, ValueError) as exc:
+        return f"cannot inspect predict_and_complete signature: {exc}"
+    if len(params) != 5:
+        return f"expected 5 parameters on predict_and_complete, found {len(params)}"
+    sym_node = parser_impl.SymbolNode
+    if not hasattr(sym_node, "add_family") or not hasattr(sym_node, "add_path"):
+        return "SymbolNode missing add_family or add_path"
+    return None
+
+
 def _optimize_earley_parser(lark_parser: Lark) -> None:
     """Apply lossless prediction memoization, originator indexing, and precomputed states."""
+    if os.environ.get("ASCIIDOCTRINE_NO_EARLEY_OPT", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    ):
+        return
     parser_impl = getattr(getattr(lark_parser, "parser", None), "parser", None)
-    if parser_impl is None or not hasattr(parser_impl, "predict_and_complete"):
+    if parser_impl is None:
         return
     if getattr(parser_impl, "_asciidoctrine_optimized", False):
+        return
+    incompat = _check_earley_capabilities(parser_impl)
+    if incompat is not None:
+        warnings.warn(
+            f"Disabling AsciiDoctrine Earley optimization due to Lark incompatibility: {incompat}",
+            RuntimeWarning,
+            stacklevel=2,
+        )
         return
 
     terminals = parser_impl.TERMINALS
@@ -2564,14 +2670,14 @@ def _optimize_earley_parser(lark_parser: Lark) -> None:
                         originators = start_waiting.get(s_sid)
                         if originators:
                             if is_empty_item:
-                                originators = tuple(originators)
+                                originators = list(originators)
                             for originator in originators:
                                 if type(originator) is _FastItem:
-                                    st = originator._state.next_state
-                                else:
-                                    st = get_state(
-                                        originator.rule, originator.ptr + 1
+                                    st = cast(
+                                        _EarleyState, originator._state.next_state
                                     )
+                                else:
+                                    st = get_state(originator.rule, originator.ptr + 1)
                                 orig_start = originator.start
                                 label = (st.s, orig_start, i)
                                 node = node_cache.get(label)
@@ -2585,9 +2691,7 @@ def _optimize_earley_parser(lark_parser: Lark) -> None:
                                 if st.is_term:
                                     if key not in scan_seen:
                                         scan_seen.add(key)
-                                        scan_add(
-                                            make_item(st, orig_start, key, node)
-                                        )
+                                        scan_add(make_item(st, orig_start, key, node))
                                 elif key not in col_seen:
                                     col_seen.add(key)
                                     ni = make_item(st, orig_start, key, node)
@@ -2677,7 +2781,7 @@ def _optimize_earley_parser(lark_parser: Lark) -> None:
 
                 if exp_sid in held_completions:
                     if type(item) is _FastItem:
-                        st = item._state.next_state
+                        st = cast(_EarleyState, item._state.next_state)
                     else:
                         st = get_state(item.rule, item.ptr + 1)
                     it_start = item.start
@@ -2704,14 +2808,28 @@ def _optimize_earley_parser(lark_parser: Lark) -> None:
 
     orig_parse = getattr(parser_impl, "_parse", None)
     if orig_parse is not None:
+
         def _parse_with_lookahead(lexer: Any, *args: Any, **kwargs: Any) -> Any:
             prev_txt = current_text[0]
             if isinstance(lexer, str):
                 current_text[0] = lexer
+                parser_impl._asciidoctrine_lookahead_hits = (
+                    getattr(parser_impl, "_asciidoctrine_lookahead_hits", 0) + 1
+                )
             else:
                 st_obj = getattr(lexer, "state", None)
-                t_val = getattr(st_obj, "text", None) if st_obj is not None else getattr(lexer, "text", None)
-                current_text[0] = t_val if isinstance(t_val, str) else None
+                t_val = (
+                    getattr(st_obj, "text", None)
+                    if st_obj is not None
+                    else getattr(lexer, "text", None)
+                )
+                if isinstance(t_val, str):
+                    current_text[0] = t_val
+                    parser_impl._asciidoctrine_lookahead_hits = (
+                        getattr(parser_impl, "_asciidoctrine_lookahead_hits", 0) + 1
+                    )
+                else:
+                    current_text[0] = None
             try:
                 return orig_parse(lexer, *args, **kwargs)
             finally:
@@ -2721,7 +2839,9 @@ def _optimize_earley_parser(lark_parser: Lark) -> None:
 
     parser_impl.predict_and_complete = fast_predict_and_complete
     parser_impl._asciidoctrine_optimized = True
-    
+    parser_impl._asciidoctrine_lookahead_hits = 0
+
+
 # NOTE: Lark's built-in `cache=` option is implemented only for the LALR(1) parser
 # (raises ConfigurationError when parser="earley"). AsciiDoctrine grammar requires
 # the Earley parser due to language ambiguity, so grammar disk caching via Lark's
