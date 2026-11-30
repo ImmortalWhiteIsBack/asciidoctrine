@@ -36,6 +36,8 @@ from ..nodes import (
 )
 from .base_transformer import BaseTransformer
 
+_PLAIN_CELL_MARKUP_CHARS = frozenset("*_`#[]{}<>:+~^")
+
 
 class BlockTransformer(BaseTransformer):
     """
@@ -1183,17 +1185,24 @@ class BlockTransformer(BaseTransformer):
             content_str = content_str[1:]
         content_str = content_str.strip()
 
-        blocks = []
+        blocks: list[Any] = []
         if content_str:
-            from asciidoctrine.lark_parser import parse_to_ast
-
-            try:
-                nested_doc = parse_to_ast(content_str)
-                blocks = nested_doc.blocks
-            except Exception:
+            style = spec.get("style")
+            is_plain_single_line = (
+                style != "a"
+                and "\n" not in content_str
+                and not any(ch in _PLAIN_CELL_MARKUP_CHARS for ch in content_str)
+            )
+            if is_plain_single_line:
                 blocks = [Paragraph(inlines=[Text(content_str)])]
-        else:
-            blocks = []
+            else:
+                from asciidoctrine.lark_parser import parse_to_ast
+
+                try:
+                    nested_doc = parse_to_ast(content_str)
+                    blocks = nested_doc.blocks
+                except Exception:
+                    blocks = [Paragraph(inlines=[Text(content_str)])]
 
         cell = TableCell(blocks=blocks)
         cell.colspan = spec.get("colspan", 1)

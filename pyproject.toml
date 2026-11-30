@@ -32,14 +32,15 @@ dependencies = [
 "PyPI" = "https://pypi.org/project/asciidoctrine/"
 
 [project.optional-dependencies]
-test = ["pytest>=9.1,<9.2", "ruff", "mypy", "docutils", "types-docutils", "sphinx", "pytest-pyodide", "playwright", "pytest-cov", "pytest-xdist", "asciidoctest>=0.2.0a2; python_version >= '3.14'", "asciidocstring>=0.1.0a6; python_version >= '3.14'"]
+test = ["pytest>=9.1,<9.2", "ruff", "mypy", "docutils", "types-docutils", "sphinx", "pytest-pyodide", "playwright", "pytest-cov", "pytest-xdist", "pytest-benchmark>=4.0.0", "asciidoctest>=0.2.0a2; python_version >= '3.14'", "asciidocstring>=0.1.0a6; python_version >= '3.14'"]
 docs = ["sphinx", "sphinx-rtd-theme", "sphinx-asciidoctrine>=0.1.0a2", "sphinx-autodoc2"]
+bench = ["pytest-benchmark>=4.0.0", "py-spy>=0.3.14", "snakeviz>=2.2.0", "memray>=1.13.0; sys_platform != 'win32'"]
+
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.3"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/asciidoctrine"]
-core-metadata-version = "2.3"
-
-[tool.hatch.build.targets.sdist]
 core-metadata-version = "2.3"
 
 [tool.hatch.envs.default]
@@ -57,13 +58,14 @@ docs-serve = "python -m http.server --directory docs/_build/html 8000"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-n auto"
+addopts = "-n auto --benchmark-skip"
 norecursedirs = ["vendor", "venv", ".git", "docs", "tests/include_fixtures", "tests/tck_harness"]
 
 markers = [
     "unit: Fast, isolated unit tests for core module logic.",
     "integration: Integration tests exercising full parsing, ASG transformations, and serialization.",
     "functional: Functional/TCK tests running against the full Pyodide or Node.js environment.",
+	"benchmark: performance and scaling benchmarks (skipped by default)",
 ]
 
 [tool.ruff]

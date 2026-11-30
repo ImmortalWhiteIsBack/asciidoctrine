@@ -98,3 +98,4 @@ scratch_sphinx/
 # TCK caches
 .tck_cache.json
 tests/.tck_cache.json
+/tmp/

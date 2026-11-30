@@ -66,8 +66,25 @@ class InlineTransformer(BaseTransformer):
         # merging
         return [copy.deepcopy(n) for n in nodes]
 
+    _RAW_INLINE_TOKEN_TYPES = frozenset(
+        {
+            "RAW_LINE",
+            "DLIST_TERM_TEXT_2",
+            "DLIST_TERM_TEXT_3",
+            "DLIST_TERM_TEXT_4",
+            "DLIST_TERM_TEXT_5",
+        }
+    )
+
     @v_args(meta=True)
     def text_content(self, meta: Any, children: list[Any]) -> list[Node]:
+        if (
+            len(children) == 1
+            and isinstance(children[0], Token)
+            and children[0].type in self._RAW_INLINE_TOKEN_TYPES
+            and hasattr(self, "_parse_raw_inline_token")
+        ):
+            return cast(list[Node], self._parse_raw_inline_token(children[0]))
         nodes: list[Node] = []
         pending_attrs: dict[str, str] | None = None
 

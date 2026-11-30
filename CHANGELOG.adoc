@@ -1,5 +1,32 @@
 = Changelog
 :toc:
+== Unreleased - 2026-11-29
+
+=== Added
+
+* **Deferred Pass-2 Inline Parsing:**
+  * Added `AsciiDocTransformer._parse_raw_inline_token` in `lark_parser.py` and `InlineTransformer.text_content` delegation in `inline_transformer.py` to parse raw line and description-list tokens in Pass 2 while reusing the active transformer instance so document/block attributes propagate.
+  * Added `_shift_node_locations` in `lark_parser.py` to map line-local inline coordinates to 1-based document coordinates, and unified unclosed inline footnote diagnostics via `_check_unclosed_inline_footnote` across both `UnexpectedInput` and `VisitError` paths.
+* **Plain-Prose and Table-Cell Fast Paths:**
+  * Added `_INLINE_TRIGGER_RE` (and included `@` in `_INLINE_FAST_PATH_STOP_CHARS`) in `lark_parser.py` so `parse_inlines` and Pass-2 token parsing return `Text` nodes directly when no inline triggers are present.
+  * Added a fast path in `BlockTransformer` (`_PLAIN_CELL_MARKUP_CHARS`) to build `Paragraph(inlines=[Text(content_str)])` directly for plain, single-line, non-`a`-style table cells instead of calling `parse_to_ast`.
+- **Measured Speedup Summary** (vs. pre-optimization baseline across 21 matched documents via `bin/bench.py`):
+  - **Overall geometric mean:** **27.20x** faster Pass-1 parsing and **18.25x** faster end-to-end AST construction, with **38.8%–96.3%** fewer Earley chart items.
+  - **Repository documentation:** **11.37x–20.98x** end-to-end speedup (`README.adoc` 20.16s -> 0.96s / **20.98x**, `docs/index.adoc` 22.65s -> 1.18s / **19.23x**, `docs/feature-matrix.adoc` 45.71s -> 3.09s / **14.81x**, `docs/architecture.adoc` 21.37s -> 1.61s / **13.28x**, `CHANGELOG.adoc` 69.42s -> 6.11s / **11.37x**).
+  - **Synthetic scaling & tables:** **30.76x–46.33x** on plain prose, **37.25x–38.74x** on multi-paragraph documents, **33.96x–53.28x** on large tables, and **9.83x–10.60x** on inline-dense prose.
+  - **Standalone `parse_inlines()`:** **4.96x–7.54x** faster on formatted text, unmatched delimiters, and macros/URIs; **1,445x–1,853x** faster on plain-text fast paths.
+* **Lark Earley Parser Optimizations (`_optimize_earley_parser`):**
+  - Modified Lark's Earley parser in `lark_parser.py` by adding `_EarleyState` and `_FastItem` with precomputed state metadata (`is_nt`, `origin`, integer symbol IDs), integer bit-packed keys/hashes, and cached `next_state` transitions, paired with `pred_cache` and per-column `waiting_cache` in `fast_predict_and_complete`.
+  - Added conservative static 1-character `FIRST₁` pre-indexing (`_regex_first_chars` and character-indexed `pred_cache` tables) in `_optimize_earley_parser` with lookahead gating in `fast_predict_and_complete`, pruning impossible Earley predictions in O(1) while preserving 100% AST parity.
+* **Benchmarking and Build Config:**
+  * Added the `bench` optional dependency group, `--benchmark-skip` default pytest option, `benchmark` marker, and hatch build target ordering in `pyproject.toml`.
+
+=== Changed
+
+* **Lark Block-Only Pass-1 Parser:** Derived a Pass-1 block grammar (`_build_block_grammar`) from `grammar.lark` in `lark_parser.py` so Lark's block parser emits `RAW_LINE` and `DLIST_TERM_TEXT_2`–`DLIST_TERM_TEXT_5` tokens instead of expanding inline rules during block parsing.
+* **Grammar and Lark Inline/Document Parser Routing:**
+  - Streamlined `?block`, `blank_line`, `?block_metadata`, `table_cell`, and `?basic_block` in `grammar.lark`, and consolidated repeated inline span element subsets into `_span_common_inline`.
+  * Updated Lark parser caching and routing in `lark_parser.py` by extending `get_inline_parser` with `extra_authority_schemes` and `extra_opaque_schemes` (keying `_INLINE_PARSERS` on scheme tuples) while eagerly validating custom URI schemes in `get_document_parser`.
 
 == link:https://pypi.org/project/asciidoctrine/0.2.0a10/[0.2.0a10] - 2026-11-28
 
