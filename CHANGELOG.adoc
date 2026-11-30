@@ -28,6 +28,16 @@
   - Streamlined `?block`, `blank_line`, `?block_metadata`, `table_cell`, and `?basic_block` in `grammar.lark`, and consolidated repeated inline span element subsets into `_span_common_inline`.
   * Updated Lark parser caching and routing in `lark_parser.py` by extending `get_inline_parser` with `extra_authority_schemes` and `extra_opaque_schemes` (keying `_INLINE_PARSERS` on scheme tuples) while eagerly validating custom URI schemes in `get_document_parser`.
 
+== link:https://pypi.org/project/asciidoctrine/0.2.0a10/[0.2.0a10] - 2026-11-28
+
+=== Fixed
+* **CI Test Suite Crash from Pytest 9.2 FixtureManager Rename**: Pinned the `test` extra to `pytest>=9.1,<9.2` after fresh CI dependency resolution installed `pytest` 9.2.0, which renamed the internal `FixtureManager._arg2fixturedefs` attribute (to `_arg2node2fixturedefs`). The `pytest-pyodide` browser-runtime plugin still referenced the old attribute, causing a pytest internal error during collection (exit code 3) on the Python 3.10 core-test matrix leg.
+
+== link:https://pypi.org/project/asciidoctrine/0.2.0a9/[0.2.0a9] - 2026-11-27
+
+=== Fixed
+* **Pyodide Browser Functional Test Retry Hardening**: Added a bounded retry with short backoff (3 attempts, 3s) around the Pyodide browser runtime package loader (`pyodide.loadPackage`) via a repository-level test conftest wrapper, mitigating transient `Failed to fetch` network errors observed during browser functional test package resolution.
+
 == link:https://pypi.org/project/asciidoctrine/0.2.0a8/[0.2.0a8] - 2026-09-13
 
 === Added
