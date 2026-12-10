@@ -130,6 +130,7 @@ class Preprocessor:
         self.is_preprocessed = False
         self.included_files_set: set[str] = set()
         self.line_map: dict[int, tuple[str, int]] = {}
+        self.synthetic_end_lines: set[int] = set()
 
     def _parse_ifeval_operand(self, val: str) -> Any:
         """
@@ -576,6 +577,7 @@ class Preprocessor:
         self.is_preprocessed = False
         self.included_files_set.clear()
         self.line_map = {}
+        self.synthetic_end_lines.clear()
         self._global_line_counter = 1
         return self._process_source(source, "<root>", [], [], None, None)
 
@@ -758,6 +760,7 @@ class Preprocessor:
                     if delimiter_stack and delimiter_stack[-1] == line_strip:
                         delimiter_stack.pop()
                     self._record_line(current_file, line_num)
+                    self.synthetic_end_lines.add(self._global_line_counter - 1)
                     processed_lines.append(line)
                     continue
                 else:
