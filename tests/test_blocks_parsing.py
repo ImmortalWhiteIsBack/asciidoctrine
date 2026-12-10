@@ -69,10 +69,20 @@ class TestBlocks(unittest.TestCase):
                 self.assertEqual(listing["inlines"][0]["value"], content.strip())
 
     def test_outer_listing_location_uses_original_closing_delimiter(self):
-        for indent, expected_col in [("", 4), ("  ", 6)]:
-            with self.subTest(indent=indent):
-                source = (
-                    f'[source, python]\n{indent}----\nprint("hello")\n{indent}----\n'
+        for indent, trailing, newline, expected_col in [
+            ("", "", "\n", 4),
+            ("  ", "", "\n", 6),
+            ("  ", " \t", "\r\n", 6),
+        ]:
+            with self.subTest(indent=indent, trailing=trailing, newline=newline):
+                source = newline.join(
+                    (
+                        "[source, python]",
+                        f"{indent}----",
+                        'print("hello")',
+                        f"{indent}----{trailing}",
+                        "",
+                    )
                 )
                 ast = parse_to_ast(source)
 

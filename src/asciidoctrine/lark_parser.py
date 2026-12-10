@@ -1913,11 +1913,13 @@ def _parse_to_ast_impl(
     if not isinstance(ast_root, Document):
         raise TypeError("Parsing did not return a Document node.")
 
-    for node in ast_root.walk():
-        if node.location:
-            end_line = node.location[1]["line"]
-            if end_line in preprocessor.synthetic_end_columns:
-                node.location[1]["col"] = preprocessor.synthetic_end_columns[end_line]
+    if preprocessor.synthetic_end_columns:
+        for node in ast_root.walk():
+            if node.location:
+                end = node.location[1]
+                end_col = preprocessor.synthetic_end_columns.get(end["line"])
+                if end_col is not None:
+                    end["col"] = end_col
 
     ast_root.blocks = resolve_list_continuations(ast_root.blocks)
     ast_root.had_trailing_newline = had_trailing_newline
