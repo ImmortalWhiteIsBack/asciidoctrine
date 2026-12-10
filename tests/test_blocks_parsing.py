@@ -1351,6 +1351,25 @@ def test_discrete_heading_parsing():
     }
 
 
+@pytest.mark.parametrize(
+    ("source", "last_column", "last_line"),
+    [
+        ("[#float-id.lead, float]\n== Floating Heading\n", 19, 2),
+        ("[discrete]\r\n== Floating *Heading*", 21, 2),
+        (".Block title\n[discrete]\n== Floating Heading\n", 19, 3),
+    ],
+)
+def test_discrete_heading_location_includes_heading_line(
+    source, last_column, last_line
+):
+    doc = parse_to_ast(source).to_dict()
+    heading = doc["blocks"][0]
+    assert heading["name"] == "heading"
+    expected = [{"line": 1, "col": 1}, {"line": last_line, "col": last_column}]
+    assert heading["location"] == expected
+    assert doc["location"] == expected
+
+
 def test_discrete_heading_inside_section():
     """A [discrete] heading inside a section must not split the section or steal content."""
     src = (

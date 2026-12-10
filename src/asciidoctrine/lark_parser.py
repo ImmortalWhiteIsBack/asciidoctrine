@@ -702,6 +702,8 @@ class AsciiDocTransformer(
     def attributed_block(self, meta: Any, children: Children) -> BlockNode:
         metadata = [c for c in children[:-1] if c is not Discard]
         block = cast(BlockNode, children[-1])
+        # A block title may replace the heading title while applying metadata.
+        heading_title = block.title if isinstance(block, Section) else None
 
         if isinstance(block, List):
             self._apply_list_attributes(block, metadata)
@@ -966,6 +968,8 @@ class AsciiDocTransformer(
             if citetitle:
                 block.citetitle = citetitle
 
+        if isinstance(block, DiscreteHeading) and heading_title is not None:
+            children = [*children, heading_title]
         return cast(BlockNode, self._set_location_from_children(block, children))
 
     @v_args(meta=True)
