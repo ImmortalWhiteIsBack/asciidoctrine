@@ -130,7 +130,7 @@ class Preprocessor:
         self.is_preprocessed = False
         self.included_files_set: set[str] = set()
         self.line_map: dict[int, tuple[str, int]] = {}
-        self.synthetic_end_lines: set[int] = set()
+        self.synthetic_end_columns: dict[int, int] = {}
 
     def _parse_ifeval_operand(self, val: str) -> Any:
         """
@@ -577,7 +577,7 @@ class Preprocessor:
         self.is_preprocessed = False
         self.included_files_set.clear()
         self.line_map = {}
-        self.synthetic_end_lines.clear()
+        self.synthetic_end_columns.clear()
         self._global_line_counter = 1
         return self._process_source(source, "<root>", [], [], None, None)
 
@@ -753,6 +753,7 @@ class Preprocessor:
                             stacklevel=2,
                         )
                     # Convert to synthetic outer end tag
+                    original_end_column = len(line.rstrip("\r\n").rstrip())
                     line = f"--ASCIIDOCTRINE_OUTER_{in_verbatim.upper()}_END_{len(line_strip)}--\n"
                     in_verbatim = None
                     expected_closer = None
@@ -760,7 +761,9 @@ class Preprocessor:
                     if delimiter_stack and delimiter_stack[-1] == line_strip:
                         delimiter_stack.pop()
                     self._record_line(current_file, line_num)
-                    self.synthetic_end_lines.add(self._global_line_counter - 1)
+                    self.synthetic_end_columns[self._global_line_counter - 1] = (
+                        original_end_column
+                    )
                     processed_lines.append(line)
                     continue
                 else:

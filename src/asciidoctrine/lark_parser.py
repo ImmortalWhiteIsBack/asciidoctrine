@@ -1913,26 +1913,12 @@ def _parse_to_ast_impl(
     if not isinstance(ast_root, Document):
         raise TypeError("Parsing did not return a Document node.")
 
-    def fix_synthetic_end_locations(node: Node) -> None:
-        if (
-            node.location
-            and node.location[1]["line"] in preprocessor.synthetic_end_lines
-            and node.location[1]["col"] is not None
-        ):
-            origin_file, origin_line = preprocessor.line_map.get(
-                node.location[1]["line"], (None, node.location[1]["line"])
-            )
-            root_source_lines = source.splitlines()
-            if origin_file == "<root>" and 1 <= origin_line <= len(root_source_lines):
-                delimiter = root_source_lines[origin_line - 1].rstrip("\n")
-                delimiter = delimiter.rstrip("\r")
-                node.location[1]["col"] = len(delimiter)
+    for node in ast_root.walk():
+        if node.location:
+            end_line = node.location[1]["line"]
+            if end_line in preprocessor.synthetic_end_columns:
+                node.location[1]["col"] = preprocessor.synthetic_end_columns[end_line]
 
-        for collection in node.get_child_collections().values():
-            for child in collection:
-                fix_synthetic_end_locations(child)
-
-    fix_synthetic_end_locations(ast_root)
     ast_root.blocks = resolve_list_continuations(ast_root.blocks)
     ast_root.had_trailing_newline = had_trailing_newline
     ast_root.line_ending = line_ending

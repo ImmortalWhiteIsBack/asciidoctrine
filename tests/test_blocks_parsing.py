@@ -69,12 +69,17 @@ class TestBlocks(unittest.TestCase):
                 self.assertEqual(listing["inlines"][0]["value"], content.strip())
 
     def test_outer_listing_location_uses_original_closing_delimiter(self):
-        source = '[source, python]\n----\nprint("hello")\n----\n'
+        for indent, expected_col in [("", 4), ("  ", 6)]:
+            with self.subTest(indent=indent):
+                source = (
+                    f'[source, python]\n{indent}----\nprint("hello")\n{indent}----\n'
+                )
+                ast = parse_to_ast(source)
 
-        ast = parse_to_ast(source)
-
-        self.assertEqual(ast.blocks[0].location[1], {"line": 4, "col": 4})
-        self.assertEqual(ast.location[1], {"line": 4, "col": 4})
+                self.assertEqual(
+                    ast.blocks[0].location[1], {"line": 4, "col": expected_col}
+                )
+                self.assertEqual(ast.location[1], {"line": 4, "col": expected_col})
 
     def test_ulist(self):
         source = "* one\n* two\n* three\n"
