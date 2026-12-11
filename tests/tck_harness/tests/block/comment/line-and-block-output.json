@@ -1,0 +1,78 @@
+{
+  "name": "document",
+  "type": "block",
+  "location": [
+    {
+      "line": 1,
+      "col": 1
+    },
+    {
+      "line": 9,
+      "col": 6
+    }
+  ],
+  "blocks": [
+    {
+      "name": "paragraph",
+      "type": "block",
+      "location": [
+        {
+          "line": 1,
+          "col": 1
+        },
+        {
+          "line": 1,
+          "col": 7
+        }
+      ],
+      "inlines": [
+        {
+          "name": "text",
+          "type": "string",
+          "location": [
+            {
+              "line": 1,
+              "col": 1
+            },
+            {
+              "line": 1,
+              "col": 7
+            }
+          ],
+          "value": "Before."
+        }
+      ]
+    },
+    {
+      "name": "paragraph",
+      "type": "block",
+      "location": [
+        {
+          "line": 9,
+          "col": 1
+        },
+        {
+          "line": 9,
+          "col": 6
+        }
+      ],
+      "inlines": [
+        {
+          "name": "text",
+          "type": "string",
+          "location": [
+            {
+              "line": 9,
+              "col": 1
+            },
+            {
+              "line": 9,
+              "col": 6
+            }
+          ],
+          "value": "After."
+        }
+      ]
+    }
+  ]
+}

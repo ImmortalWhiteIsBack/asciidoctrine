@@ -1,0 +1,9 @@
+Before.
+
+// Omit this line.
+
+////
+Omit this block.
+////
+
+After.
